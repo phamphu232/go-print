@@ -10,6 +10,7 @@ import (
 	"runtime"
 	"strconv"
 	"strings"
+	"sync"
 )
 
 type Setting struct {
@@ -21,62 +22,171 @@ type Setting struct {
 	PrintProcessor   string `json:"print_processor"`
 }
 
-var setting Setting
+var (
+	setting   Setting
+	settingMu sync.RWMutex
+)
 
 func settingFilePath() string {
 	return filepath.Join(baseDir(), "setting.json")
 }
 
-func loadSetting() {
-	settingFilePath := settingFilePath()
-
-	if _, err := os.Stat(settingFilePath); os.IsNotExist(err) {
-		defaultPrintProcessor := "cups"
-		if runtime.GOOS == "windows" {
-			defaultPrintProcessor = "ghostscript"
-		}
-		setting = Setting{
-			Host:             "127.0.0.1",
-			Port:             6868,
-			RunAtStartup:     true,
-			AutoUpdate:       true,
-			LogRetentionDays: 30,
-			PrintProcessor:   defaultPrintProcessor,
-		}
-
-		data, _ := json.MarshalIndent(setting, "", "    ")
-		err := os.WriteFile(settingFilePath, data, 0644)
-		if err != nil {
-			log.Printf("Failed to create default setting file: %v", err)
-		}
-		return
+func defaultPrintProcessor() string {
+	if runtime.GOOS == "windows" {
+		return "ghostscript"
 	}
+	return "cups"
+}
 
-	file, err := os.ReadFile(settingFilePath)
-	if err != nil {
-		log.Fatal(err)
-	}
-
-	err = json.Unmarshal(file, &setting)
-	if err != nil {
-		log.Fatalf("Failed to parse setting file: %v", err)
+func defaultSetting() Setting {
+	return Setting{
+		Host:             "127.0.0.1",
+		Port:             6868,
+		RunAtStartup:     true,
+		AutoUpdate:       true,
+		LogRetentionDays: 30,
+		PrintProcessor:   defaultPrintProcessor(),
 	}
 }
 
-func saveSetting() {
-	data, _ := json.MarshalIndent(setting, "", "    ")
-	os.WriteFile(settingFilePath(), data, 0644)
+// normalizeSetting replaces invalid or missing values with safe defaults.
+// LogRetentionDays == 0 means "keep forever".
+func normalizeSetting(s *Setting) {
+	def := defaultSetting()
+
+	switch s.Host {
+	case "127.0.0.1", "localhost", "0.0.0.0":
+	default:
+		s.Host = def.Host
+	}
+
+	if s.Port < 1 || s.Port > 65535 {
+		s.Port = def.Port
+	}
+
+	if s.LogRetentionDays < 0 {
+		s.LogRetentionDays = def.LogRetentionDays
+	}
+
+	valid := s.PrintProcessor == "cups"
+	if runtime.GOOS == "windows" {
+		valid = s.PrintProcessor == "ghostscript" || s.PrintProcessor == "sumatra-pdf"
+	}
+	if !valid {
+		s.PrintProcessor = def.PrintProcessor
+	}
+}
+
+// getSetting returns a snapshot copy of the current setting.
+func getSetting() Setting {
+	settingMu.RLock()
+	defer settingMu.RUnlock()
+
+	return setting
+}
+
+// readSettingFile parses setting.json on top of the defaults, so fields
+// missing from an older file keep sane values.
+func readSettingFile() (Setting, error) {
+	s := defaultSetting()
+
+	data, err := os.ReadFile(settingFilePath())
+	if err != nil {
+		return s, err
+	}
+
+	if err := json.Unmarshal(data, &s); err != nil {
+		return defaultSetting(), err
+	}
+
+	normalizeSetting(&s)
+
+	return s, nil
+}
+
+func loadSetting() {
+	s, err := readSettingFile()
+
+	switch {
+	case err == nil:
+	case os.IsNotExist(err):
+		if werr := writeSettingFile(s); werr != nil {
+			log.Printf("Failed to create default setting file: %v", werr)
+		}
+	default:
+		// Do not crash (and crash-loop the service) on a broken file:
+		// run with defaults and leave the file untouched for inspection.
+		log.Printf("Failed to read setting file, using defaults: %v", err)
+	}
+
+	settingMu.Lock()
+	setting = s
+	settingMu.Unlock()
+}
+
+// reloadSetting re-reads setting.json (it may have been changed by the
+// service process). It returns the old and new value and whether they differ.
+func reloadSetting() (Setting, Setting, bool) {
+	s, err := readSettingFile()
+	if err != nil {
+		old := getSetting()
+		return old, old, false
+	}
+
+	settingMu.Lock()
+	old := setting
+	setting = s
+	settingMu.Unlock()
+
+	return old, s, old != s
+}
+
+// modifySetting applies fn to the setting, normalizes and persists it.
+func modifySetting(fn func(s *Setting)) {
+	settingMu.Lock()
+	defer settingMu.Unlock()
+
+	fn(&setting)
+	normalizeSetting(&setting)
+
+	if err := writeSettingFile(setting); err != nil {
+		log.Printf("Failed to save setting: %v", err)
+	}
+}
+
+// writeSettingFile writes atomically (temp file + rename) so a crash in the
+// middle of a write cannot leave a truncated setting.json.
+func writeSettingFile(s Setting) error {
+	data, err := json.MarshalIndent(s, "", "    ")
+	if err != nil {
+		return err
+	}
+
+	path := settingFilePath()
+	tmp := path + ".tmp"
+
+	if err := os.WriteFile(tmp, data, 0644); err != nil {
+		return err
+	}
+
+	if err := os.Rename(tmp, path); err != nil {
+		os.Remove(tmp)
+		return err
+	}
+
+	return nil
 }
 
 func editSetting(w http.ResponseWriter, r *http.Request) {
+	cfg := getSetting()
 	status := r.URL.Query().Get("status")
 	ref := r.Referer()
 	processorOptions := ""
 	if runtime.GOOS == "windows" {
-		processorOptions = fmt.Sprintf("<option value=\"ghostscript\" %s>Ghostscript</option>", selected(setting.PrintProcessor, "ghostscript"))
-		processorOptions += fmt.Sprintf("<option value=\"sumatra-pdf\" %s>Sumatra-PDF</option>", selected(setting.PrintProcessor, "sumatra-pdf"))
+		processorOptions = fmt.Sprintf("<option value=\"ghostscript\" %s>Ghostscript</option>", selected(cfg.PrintProcessor, "ghostscript"))
+		processorOptions += fmt.Sprintf("<option value=\"sumatra-pdf\" %s>Sumatra-PDF</option>", selected(cfg.PrintProcessor, "sumatra-pdf"))
 	} else {
-		processorOptions = fmt.Sprintf("<option value=\"cups\" %s>CUPS</option>", selected(setting.PrintProcessor, "cups"))
+		processorOptions = fmt.Sprintf("<option value=\"cups\" %s>CUPS</option>", selected(cfg.PrintProcessor, "cups"))
 	}
 
 	fmt.Fprintf(
@@ -158,7 +268,7 @@ func editSetting(w http.ResponseWriter, r *http.Request) {
 						-->
 						<tr>
 							<td>Log retention:</td>
-							<td><input type="number" name="log_retention_days" placeholder="30" value="%d" min="0" max="65535" width="50px">&nbsp;days</td>
+							<td><input type="number" name="log_retention_days" placeholder="30" value="%d" min="0" max="65535" width="50px" title="0 = keep forever">&nbsp;days</td>
 						</tr>
 						<tr>
 							<td></td>
@@ -173,12 +283,12 @@ func editSetting(w http.ResponseWriter, r *http.Request) {
 		</body>
 		</html>
 		`,
-		setting.Host,
-		setting.Port,
+		cfg.Host,
+		cfg.Port,
 		processorOptions,
-		checked(setting.RunAtStartup),
-		checked(setting.AutoUpdate),
-		setting.LogRetentionDays,
+		checked(cfg.RunAtStartup),
+		checked(cfg.AutoUpdate),
+		cfg.LogRetentionDays,
 		func() string {
 			if status == "1" && ref != "" && (strings.Contains(ref, "localhost") || strings.Contains(ref, "127.0.0.1") || strings.Contains(ref, "0.0.0.0")) {
 				return fmt.Sprintf(`<span style="color:green;">%s</span>`, "Saved successfully.")
@@ -194,7 +304,7 @@ func editSetting(w http.ResponseWriter, r *http.Request) {
 func updateSetting(w http.ResponseWriter, r *http.Request) {
 	status := 1
 
-	settingOld := setting
+	old := getSetting()
 
 	r.ParseForm()
 
@@ -206,26 +316,31 @@ func updateSetting(w http.ResponseWriter, r *http.Request) {
 	var newPort int
 	fmt.Sscan(r.FormValue("port"), &newPort)
 
-	setting.RunAtStartup = r.FormValue("run_at_startup") == "on"
-	setting.AutoUpdate = r.FormValue("auto_update") == "on"
-	setting.LogRetentionDays, _ = strconv.Atoi(r.FormValue("log_retention_days"))
-	setting.PrintProcessor = r.FormValue("print_processor")
+	// Note: RunAtStartup is applied by the tray (which can elevate and has a
+	// UI session). The service must not reinstall itself from inside a
+	// request, because that would kill this very process mid-response.
+	modifySetting(func(s *Setting) {
+		s.RunAtStartup = r.FormValue("run_at_startup") == "on"
+		s.AutoUpdate = r.FormValue("auto_update") == "on"
+		if days, err := strconv.Atoi(r.FormValue("log_retention_days")); err == nil {
+			s.LogRetentionDays = days
+		}
+		s.PrintProcessor = r.FormValue("print_processor")
+	})
 
-	if setting.RunAtStartup {
-		controlService("autostart")
-	}
-
-	saveSetting()
-
-	if newHost != settingOld.Host || newPort != settingOld.Port {
+	if newPort < 1 || newPort > 65535 {
+		status = 2
+	} else if newHost != old.Host || newPort != old.Port {
 		restartServer(newHost, newPort)
 
-		if newHost != setting.Host || newPort != setting.Port {
+		cur := getSetting()
+		if newHost != cur.Host || newPort != cur.Port {
 			status = 2
 		}
 	}
 
-	newURL := fmt.Sprintf("http://%s:%d/setting/?status=%d", setting.Host, setting.Port, status)
+	cur := getSetting()
+	newURL := fmt.Sprintf("http://%s:%d/setting/?status=%d", cur.Host, cur.Port, status)
 	http.Redirect(w, r, newURL, http.StatusFound)
 }
 

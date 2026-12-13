@@ -2,16 +2,17 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"fmt"
 	"io"
 	"log"
 	"net/http"
+	"net/url"
 	"os"
-	"os/exec"
+	"path"
 	"path/filepath"
 	"runtime"
-	"strconv"
 	"strings"
 	"time"
 )
@@ -84,7 +85,7 @@ func Print(w http.ResponseWriter, r *http.Request) {
 				printCommand = buildPrintCommandWithSumatraPDF(requestParams, saveFilePath)
 			} else if hasRequestPrintProcessor && printProcessor == "ghostscript" {
 				printCommand = buildPrintCommandWithGhostscript(requestParams, saveFilePath)
-			} else if setting.PrintProcessor == "sumatra-pdf" {
+			} else if getSetting().PrintProcessor == "sumatra-pdf" {
 				printCommand = buildPrintCommandWithSumatraPDF(requestParams, saveFilePath)
 			} else {
 				printCommand = buildPrintCommandWithGhostscript(requestParams, saveFilePath)
@@ -97,19 +98,27 @@ func Print(w http.ResponseWriter, r *http.Request) {
 	log.Printf("Print command: %s", printCommand)
 	fmt.Fprintln(w, "Print command: ", printCommand)
 
+	// Remove the downloaded file once we are done, whether or not printing succeeded.
+	if paramBool(requestParams["delete_after_print"]) {
+		defer func() {
+			if err := os.Remove(saveFilePath); err != nil {
+				log.Printf("Failed to delete file: %s, %v", saveFilePath, err)
+			}
+		}()
+	}
+
 	if printCommand != "" {
-		var cmd *exec.Cmd
+		ctx, cancel := context.WithTimeout(context.Background(), printTimeout)
+		defer cancel()
 
-		if runtime.GOOS == "windows" {
-			cmd = exec.Command("cmd", "/C", printCommand)
-		} else {
-			cmd = exec.Command("sh", "-c", printCommand)
-		}
-
-		out, err := cmd.CombinedOutput()
+		out, err := shellCommand(ctx, printCommand).CombinedOutput()
 
 		if err != nil {
-			message = fmt.Sprintf("⚠️ Failed to print file: %s, Error: %v", saveFilePath, err)
+			if ctx.Err() == context.DeadlineExceeded {
+				message = fmt.Sprintf("⚠️ Print command timed out after %v: %s", printTimeout, saveFilePath)
+			} else {
+				message = fmt.Sprintf("⚠️ Failed to print file: %s, Error: %v, Output: %s", saveFilePath, err, string(out))
+			}
 			log.Printf("%s", message)
 			fmt.Fprintln(w, message)
 			return
@@ -120,57 +129,40 @@ func Print(w http.ResponseWriter, r *http.Request) {
 		log.Printf("%s", message)
 		fmt.Fprintln(w, message)
 	}
-
-	deleteAfterStr, _ := requestParams["delete_after_print"].(string)
-	deleteAfterPrint, err := strconv.ParseBool(deleteAfterStr)
-	if err == nil && deleteAfterPrint {
-		err := os.Remove(saveFilePath)
-		if err != nil {
-			message = fmt.Sprintf("Failed to delete file: %s, %v", saveFilePath, err)
-			log.Printf("%s", message)
-			fmt.Fprintln(w, message)
-		}
-	}
 }
 
-func downloadFile(url string, saveDir string) (string, error) {
-	todayDir := filepath.Join(saveDir, todayDir())
+const (
+	printTimeout    = 5 * time.Minute
+	maxDownloadSize = 200 << 20 // 200 MiB
+)
 
-	err := os.MkdirAll(todayDir, 0755)
-	if err != nil {
-		return "", fmt.Errorf("Failed to create directory: %v", err)
+var invalidFileChars = strings.NewReplacer(
+	"<", "_", ">", "_", ":", "_", "\"", "_", "/", "_", "\\", "_", "|", "_", "?", "_", "*", "_",
+)
+
+// fileNameFromURL derives a safe local file name from the URL *path*
+// (query string and fragment are ignored).
+func fileNameFromURL(rawURL string) string {
+	name := ""
+	if u, err := url.Parse(rawURL); err == nil {
+		name = path.Base(u.Path)
+	}
+	if name == "/" || name == "." {
+		name = ""
 	}
 
-	fileName := filepath.Base(url)
-	if fileName == "" || fileName == "." || fileName == "/" {
-		fileName = "unknown"
+	name = invalidFileChars.Replace(strings.TrimSpace(name))
+	name = strings.Trim(name, ". ")
+	if name == "" {
+		name = "unknown"
 	}
 
-	destPath := filepath.Join(todayDir, fileName)
+	return name
+}
 
-	if _, err := os.Stat(destPath); err == nil {
-		ext := filepath.Ext(fileName)
-		baseName := strings.TrimSuffix(fileName, ext)
-		counter := 1
-		for {
-			newFileName := fmt.Sprintf("%s(%d)%s", baseName, counter, ext)
-			destPath = filepath.Join(todayDir, newFileName)
-			if _, err := os.Stat(destPath); os.IsNotExist(err) {
-				break
-			}
-			counter++
-		}
-	}
-
-	out, err := os.Create(destPath)
-	if err != nil {
-		return "", fmt.Errorf("Failed to create file: %v", err)
-	}
-	defer out.Close()
-
+func downloadFile(rawURL string, saveDir string) (string, error) {
 	client := &http.Client{Timeout: 180 * time.Second}
-	resp, err := client.Get(url)
-
+	resp, err := client.Get(rawURL)
 	if err != nil {
 		return "", fmt.Errorf("Failed to download file: %v", err)
 	}
@@ -180,8 +172,50 @@ func downloadFile(url string, saveDir string) (string, error) {
 		return "", fmt.Errorf("Bad status: %s", resp.Status)
 	}
 
-	_, err = io.Copy(out, resp.Body)
+	if resp.ContentLength > maxDownloadSize {
+		return "", fmt.Errorf("File too large: %d bytes", resp.ContentLength)
+	}
+
+	dayDir := filepath.Join(saveDir, todayDir())
+	if err := os.MkdirAll(dayDir, 0755); err != nil {
+		return "", fmt.Errorf("Failed to create directory: %v", err)
+	}
+
+	fileName := fileNameFromURL(rawURL)
+	ext := filepath.Ext(fileName)
+	baseName := strings.TrimSuffix(fileName, ext)
+
+	// O_EXCL makes "check then create" atomic, so concurrent downloads of the
+	// same name cannot overwrite each other.
+	var out *os.File
+	var destPath string
+	for counter := 0; ; counter++ {
+		name := fileName
+		if counter > 0 {
+			name = fmt.Sprintf("%s(%d)%s", baseName, counter, ext)
+		}
+		destPath = filepath.Join(dayDir, name)
+
+		out, err = os.OpenFile(destPath, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0644)
+		if err == nil {
+			break
+		}
+		if !os.IsExist(err) || counter > 1000 {
+			return "", fmt.Errorf("Failed to create file: %v", err)
+		}
+	}
+
+	n, err := io.Copy(out, io.LimitReader(resp.Body, maxDownloadSize+1))
+	closeErr := out.Close()
+
+	if err == nil && n > maxDownloadSize {
+		err = fmt.Errorf("file exceeds %d bytes", maxDownloadSize)
+	}
+	if err == nil {
+		err = closeErr
+	}
 	if err != nil {
+		os.Remove(destPath)
 		return "", fmt.Errorf("Failed to save file: %v", err)
 	}
 
@@ -201,7 +235,7 @@ func buildPrintCommandWithCUPS(requestParams map[string]interface{}, filePath st
 		options = append(options, fmt.Sprintf("-d \"%s\"", printerName))
 	}
 
-	if copies, ok := requestParams["copies"].(int); ok && copies > 1 {
+	if copies, ok := paramInt(requestParams["copies"]); ok && copies > 1 {
 		options = append(options, fmt.Sprintf("-n %d", copies))
 	}
 
@@ -284,7 +318,7 @@ func buildPrintCommandWithGhostscript(requestParams map[string]interface{}, file
 		gsOptions = append(gsOptions, otherOptions)
 	}
 
-	printCommand := fmt.Sprintf("%s %s -f \"%s\"", gsExe, strings.Join(gsOptions, " "), filePath)
+	printCommand := fmt.Sprintf("\"%s\" %s -f \"%s\"", gsExe, strings.Join(gsOptions, " "), filePath)
 
 	return printCommand
 }
@@ -323,7 +357,7 @@ func buildPrintCommandWithSumatraPDF(requestParams map[string]interface{}, fileP
 		printSettings = append(printSettings, paperSize)
 	}
 
-	if copies, ok := requestParams["copies"].(int); ok && copies > 0 {
+	if copies, ok := paramInt(requestParams["copies"]); ok && copies > 0 {
 		printSettings = append(printSettings, fmt.Sprintf("%dx", copies))
 	}
 
@@ -342,8 +376,12 @@ func buildPrintCommandWithSumatraPDF(requestParams map[string]interface{}, fileP
 		printerName, _ = requestParams["printer_id"].(string)
 	}
 
-	printCommand = fmt.Sprintf("%s", exePath)
-	printCommand += fmt.Sprintf(" -print-to \"%s\"", printerName)
+	printCommand = fmt.Sprintf("\"%s\"", exePath)
+	if printerName != "" {
+		printCommand += fmt.Sprintf(" -print-to \"%s\"", printerName)
+	} else {
+		printCommand += " -print-to-default"
+	}
 	printCommand += fmt.Sprintf(" -print-settings \"%s\"", strings.Join(printSettings, ","))
 	printCommand += fmt.Sprintf(" -silent -exit-when-done %s", otherOptions)
 	printCommand += fmt.Sprintf(" \"%s\"", filePath)

@@ -7,6 +7,7 @@ import (
 	"os"
 	"os/exec"
 	"runtime"
+	"sync/atomic"
 	"time"
 
 	"github.com/getlantern/systray"
@@ -26,22 +27,25 @@ var (
 	menuSetting *systray.MenuItem
 )
 
-var serviceStatus bool
+var serviceStatus atomic.Bool
+
+var pingClient = &http.Client{Timeout: 2 * time.Second}
 
 func updateTrayStatus(force bool) {
 	isRunning := isServiceRunning()
 
-	if !force && isRunning == serviceStatus {
+	if !force && isRunning == serviceStatus.Load() {
 		return
 	}
 
-	serviceStatus = isRunning
+	serviceStatus.Store(isRunning)
+	cfg := getSetting()
 
 	switch isRunning {
 	case true:
 		systray.SetIcon(runningIcon)
 		systray.SetTooltip("Go Print: Running")
-		menuStatus.SetTitle(fmt.Sprintf("Listen: %s:%d", setting.Host, setting.Port))
+		menuStatus.SetTitle(fmt.Sprintf("Listen: %s:%d", cfg.Host, cfg.Port))
 
 		menuStart.Hide()
 		menuStop.Show()
@@ -61,7 +65,8 @@ func updateTrayStatus(force bool) {
 }
 
 func isServiceRunning() bool {
-	resp, err := http.Get(fmt.Sprintf("http://%s:%d/ping", setting.Host, setting.Port))
+	cfg := getSetting()
+	resp, err := pingClient.Get(fmt.Sprintf("http://%s:%d/ping", cfg.Host, cfg.Port))
 	if err != nil {
 		return false
 	}
@@ -87,7 +92,23 @@ func onReady() {
 	go func() {
 		for {
 			time.Sleep(2 * time.Second)
-			updateTrayStatus(false)
+
+			// The service process owns setting.json; pick up its changes
+			// (e.g. a new port) so the tray keeps pinging the right address.
+			old, cur, changed := reloadSetting()
+			force := false
+			if changed {
+				force = old.Host != cur.Host || old.Port != cur.Port
+				if old.RunAtStartup != cur.RunAtStartup {
+					if cur.RunAtStartup {
+						controlService("autostart")
+					} else {
+						controlService("stop")
+					}
+				}
+			}
+
+			updateTrayStatus(force)
 		}
 	}()
 
@@ -95,8 +116,9 @@ func onReady() {
 		for {
 			select {
 			case <-menuStatus.ClickedCh:
-				if serviceStatus {
-					openBrowser(fmt.Sprintf("http://%s:%d", setting.Host, setting.Port))
+				if serviceStatus.Load() {
+					cfg := getSetting()
+					openBrowser(fmt.Sprintf("http://%s:%d", cfg.Host, cfg.Port))
 				}
 
 			case <-menuStart.ClickedCh:
@@ -113,7 +135,8 @@ func onReady() {
 				controlService("restart")
 
 			case <-menuSetting.ClickedCh:
-				openBrowser(fmt.Sprintf("http://%s:%d/setting", setting.Host, setting.Port))
+				cfg := getSetting()
+				openBrowser(fmt.Sprintf("http://%s:%d/setting", cfg.Host, cfg.Port))
 
 			case <-mExit.ClickedCh:
 				if isServiceRunning() {

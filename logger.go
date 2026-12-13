@@ -5,10 +5,12 @@ import (
 	"log"
 	"os"
 	"path/filepath"
+	"sync"
 	"time"
 )
 
 type dailyLogger struct {
+	mu      sync.Mutex
 	logFile *os.File
 	date    string
 }
@@ -16,6 +18,12 @@ type dailyLogger struct {
 func (l *dailyLogger) Write(p []byte) (n int, err error) {
 	now := time.Now()
 	currentDate := now.Format("2006-01-02")
+
+	l.mu.Lock()
+	defer l.mu.Unlock()
+
+	// NOTE: never call the log package from here: log holds its own mutex
+	// while calling Write, so doing so would deadlock.
 
 	// Rotate log file if date changes
 	if l.date != currentDate {
@@ -33,10 +41,10 @@ func (l *dailyLogger) Write(p []byte) (n int, err error) {
 				l.logFile = file
 				l.date = currentDate
 			} else {
-				log.Printf("Failed to open log file: %v\n", err)
+				fmt.Fprintf(os.Stderr, "Failed to open log file: %v\n", err)
 			}
 		} else {
-			log.Printf("Failed to create log directory: %v\n", err)
+			fmt.Fprintf(os.Stderr, "Failed to create log directory: %v\n", err)
 		}
 	}
 

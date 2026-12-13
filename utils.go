@@ -6,12 +6,49 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"time"
 )
 
+const maxRequestBody = 1 << 20
+
+// paramInt reads a numeric parameter regardless of whether it arrived as a
+// form/query string or as a JSON number (float64).
+func paramInt(v interface{}) (int, bool) {
+	switch x := v.(type) {
+	case int:
+		return x, true
+	case float64:
+		return int(x), true
+	case string:
+		n, err := strconv.Atoi(strings.TrimSpace(x))
+		return n, err == nil
+	}
+	return 0, false
+}
+
+// paramBool reads a boolean parameter from a JSON bool or a string ("true", "1", ...).
+func paramBool(v interface{}) bool {
+	switch x := v.(type) {
+	case bool:
+		return x
+	case float64:
+		return x != 0
+	case string:
+		b, err := strconv.ParseBool(strings.TrimSpace(x))
+		return err == nil && b
+	}
+	return false
+}
+
 func requestParam(r *http.Request) map[string]interface{} {
 	requestParams := make(map[string]interface{})
+
+	// Cap the request body (JSON or form) at 1 MiB.
+	if r.Body != nil {
+		r.Body = http.MaxBytesReader(nil, r.Body, maxRequestBody)
+	}
 
 	for key, values := range r.URL.Query() {
 		if len(values) == 1 {
@@ -53,8 +90,11 @@ func makeDownloadDir() {
 func startCleanupWorker() {
 	go func() {
 		for {
-			cleanOldFiles(filepath.Join(baseDir(), "logs"), setting.LogRetentionDays)
-			cleanOldFiles(filepath.Join(baseDir(), "downloads"), setting.LogRetentionDays)
+			// 0 (or less) means "keep forever"; never treat it as "delete everything".
+			if days := getSetting().LogRetentionDays; days > 0 {
+				cleanOldFiles(filepath.Join(baseDir(), "logs"), days)
+				cleanOldFiles(filepath.Join(baseDir(), "downloads"), days)
+			}
 
 			time.Sleep(24 * time.Hour)
 		}

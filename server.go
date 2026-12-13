@@ -15,19 +15,21 @@ var (
 	mu     sync.Mutex
 )
 
-func startServer(host string, port int) {
+func startServer(host string, port int) error {
 	mu.Lock()
 	defer mu.Unlock()
 
 	// Prevent multiple server instances from running simultaneously
 	if server != nil {
-		return
+		return nil
 	}
+
+	cfg := getSetting()
 
 	// Determine the primary target address based on input parameters
 	targetAddr := fmt.Sprintf("%s:%d", host, port)
 	if host == "" || port == 0 {
-		targetAddr = fmt.Sprintf("%s:%d", setting.Host, setting.Port)
+		targetAddr = fmt.Sprintf("%s:%d", cfg.Host, cfg.Port)
 	}
 
 	// Attempt to open a TCP listener on the target address
@@ -36,38 +38,46 @@ func startServer(host string, port int) {
 	if err != nil {
 		log.Printf("Failed to bind to %s, falling back to default: %v", targetAddr, err)
 
-		// Fallback: Attempt to bind to the default configuration
-		targetAddr = fmt.Sprintf("%s:%d", setting.Host, setting.Port)
+		// Fallback: Attempt to bind to the saved configuration
+		targetAddr = fmt.Sprintf("%s:%d", cfg.Host, cfg.Port)
 		ln, err = net.Listen("tcp", targetAddr)
 		if err != nil {
 			log.Printf("Critical: Could not start server even with default config: %v", err)
-			return
+			return fmt.Errorf("could not bind %s: %w", targetAddr, err)
 		}
 	} else if host != "" && port != 0 {
-		// Update and persist configuration only if the new parameters were successful
-		setting.Host = host
-		setting.Port = port
-		saveSetting()
+		// Persist configuration only if the new parameters were successful
+		modifySetting(func(s *Setting) {
+			s.Host = host
+			s.Port = port
+		})
 	}
 
-	mux := setupRoutes()
-
-	server = &http.Server{
-		Handler: logRequestMiddleware(corsMiddleware(mux)),
+	srv := &http.Server{
+		Handler:           logRequestMiddleware(corsMiddleware(setupRoutes())),
+		ReadHeaderTimeout: 10 * time.Second,
+		ReadTimeout:       60 * time.Second,
+		IdleTimeout:       120 * time.Second,
+		MaxHeaderBytes:    1 << 20,
 	}
+	server = srv
 
 	go func() {
 		log.Printf("Server started at: http://%s", targetAddr)
-		if err := server.Serve(ln); err != nil && err != http.ErrServerClosed {
+		if err := srv.Serve(ln); err != nil && err != http.ErrServerClosed {
 			log.Println("Server error:", err)
 		}
 	}()
+
+	return nil
 }
 
 func restartServer(host string, port int) {
 	stopServer()
 	time.Sleep(500 * time.Millisecond)
-	startServer(host, port)
+	if err := startServer(host, port); err != nil {
+		log.Printf("Restart failed: %v", err)
+	}
 }
 
 func stopServer() {

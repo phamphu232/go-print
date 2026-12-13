@@ -14,7 +14,7 @@ func initService() service.Service {
 	exePath, _ := os.Executable()
 
 	svcConfig := &service.Config{
-		Name:        "GoPrint",
+		Name:        "GoPrintService",
 		DisplayName: "GoPrintService",
 		Description: "Go Print Service",
 
@@ -22,15 +22,19 @@ func initService() service.Service {
 	}
 
 	prg := &program{}
-	s, _ := service.New(prg, svcConfig)
+	s, err := service.New(prg, svcConfig)
+	if err != nil {
+		log.Fatalf("Failed to initialize service: %v", err)
+	}
 
 	return s
 }
 
 // Logic for service
 func (p *program) Start(s service.Service) error {
-	go startServer(setting.Host, setting.Port)
-	return nil
+	// Bind synchronously so a failure is reported to the service manager
+	// instead of leaving a "running" service that listens on nothing.
+	return startServer("", 0)
 }
 
 func (p *program) Stop(s service.Service) error {

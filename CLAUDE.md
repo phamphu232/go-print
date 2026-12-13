@@ -7,7 +7,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 - Build: `./build.sh` (outputs to `build/<goos>-<goarch>/GoPrint`). The `PLATFORMS` array at the top selects targets; it currently only builds `darwin/arm64`. Non-Windows builds use `CGO_ENABLED=1` (systray needs it); Windows uses `CGO_ENABLED=0` and `-H=windowsgui`.
 - Windows icon/manifest: `rsrc -manifest main.manifest -o main.syso` before building.
 - Live reload during development: `air` (`go install github.com/air-verse/air@latest`); dev artifacts land in `tmp/`.
-- Dependencies: `go mod download && go mod tidy`. `go1.20.mod`/`go1.20.sum` are alternate module files for building with an older Go toolchain (e.g. legacy Windows); keep them in sync with `go.mod` when changing dependencies.
+- Dependencies: `go mod download && go mod tidy`. `go.mod` targets Go 1.20 (the last version supporting legacy Windows 7/8/Server 2012), so keep dependencies at versions that build with Go 1.20 (e.g. `gofrs/flock` v0.8.1, `kardianos/service` v1.2.3, `x/sys` v0.7.0) and avoid newer language/stdlib features. Verify with `GOTOOLCHAIN=go1.20.14 go build`.
 - There are no tests or lint config in this repo.
 
 ## Architecture

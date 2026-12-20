@@ -4,20 +4,39 @@ import (
 	_ "embed"
 	"fmt"
 	"net/http"
+	"net/url"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"runtime"
 	"sync/atomic"
 	"time"
 
-	"github.com/getlantern/systray"
+	"fyne.io/systray"
 )
 
-//go:embed icons/running.ico
-var runningIcon []byte
+//go:embed app-icon.ico
+var runningIco []byte
 
-//go:embed icons/stopped.ico
-var stoppedIcon []byte
+//go:embed app-icon-stopped.ico
+var stoppedIco []byte
+
+// macOS/Linux status items need PNG; the .ico files only render on Windows.
+//
+//go:embed app-icon.png
+var runningPng []byte
+
+//go:embed app-icon-stopped.png
+var stoppedPng []byte
+
+var runningIcon, stoppedIcon = pickIcons()
+
+func pickIcons() ([]byte, []byte) {
+	if runtime.GOOS == "windows" {
+		return runningIco, stoppedIco
+	}
+	return runningPng, stoppedPng
+}
 
 var (
 	menuStatus  *systray.MenuItem
@@ -80,11 +99,15 @@ func onReady() {
 	systray.SetTooltip("Go Print")
 
 	menuStatus = systray.AddMenuItem("Go Print: Stopped", "Server status")
+	systray.AddSeparator()
+
 	menuStart = systray.AddMenuItem("Start", "Start server")
 	menuRestart = systray.AddMenuItem("Restart", "Restart server")
 	menuStop = systray.AddMenuItem("Stop", "Stop server")
+	menuLog := systray.AddMenuItem("Log", "View logs")
 	menuSetting = systray.AddMenuItem("Setting", "Open Setting")
 
+	systray.AddSeparator()
 	mExit := systray.AddMenuItem("Exit", "Exit")
 
 	updateTrayStatus(true)
@@ -116,14 +139,14 @@ func onReady() {
 		for {
 			select {
 			case <-menuStatus.ClickedCh:
-				if serviceStatus.Load() {
-					cfg := getSetting()
-					openBrowser(fmt.Sprintf("http://%s:%d", cfg.Host, cfg.Port))
-				}
+				// Informational only: do nothing.
+
+			case <-menuLog.ClickedCh:
+				openTodayLog()
 
 			case <-menuStart.ClickedCh:
 				if !isServiceRunning() {
-					controlService("start")
+					controlService("run")
 				}
 
 			case <-menuStop.ClickedCh:
@@ -135,8 +158,7 @@ func onReady() {
 				controlService("restart")
 
 			case <-menuSetting.ClickedCh:
-				cfg := getSetting()
-				openBrowser(fmt.Sprintf("http://%s:%d/setting", cfg.Host, cfg.Port))
+				openBrowser(settingURL())
 
 			case <-mExit.ClickedCh:
 				if isServiceRunning() {
@@ -150,6 +172,48 @@ func onReady() {
 }
 
 func onExit() {}
+
+// settingURL is the settings page URL with the Basic-auth credentials preset,
+// so opening it from the tray does not prompt for a login.
+func settingURL() string {
+	cfg := getSetting()
+	u := url.URL{
+		Scheme: "http",
+		User:   url.UserPassword(cfg.BasicAuthUser, cfg.BasicAuthPass),
+		Host:   fmt.Sprintf("%s:%d", cfg.Host, cfg.Port),
+		Path:   "/setting/",
+	}
+	return u.String()
+}
+
+// openTodayLog opens today's log file with the default app, or the logs
+// folder if today's file does not exist yet.
+func openTodayLog() {
+	now := time.Now()
+	logsDir := filepath.Join(baseDir(), "logs")
+	target := filepath.Join(logsDir, now.Format("2006"), now.Format("01"), now.Format("2006-01-02")+".log")
+
+	if _, err := os.Stat(target); err != nil {
+		target = logsDir
+		os.MkdirAll(target, 0755)
+	}
+
+	openPath(target)
+}
+
+// openPath opens a local file or folder with the OS default handler.
+func openPath(p string) {
+	switch runtime.GOOS {
+	case "windows":
+		// The empty "" is the window title; without it a quoted path is
+		// mistaken for the title.
+		exec.Command("cmd", "/c", "start", "", p).Start()
+	case "darwin":
+		exec.Command("open", p).Start()
+	default:
+		exec.Command("xdg-open", p).Start()
+	}
+}
 
 func openBrowser(url string) {
 	var cmd string

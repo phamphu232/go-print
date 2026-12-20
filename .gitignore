@@ -31,10 +31,10 @@ go.work.sum
 # .idea/
 # .vscode/
 
-build/
 downloads/
 logs/
 setting.json
 tmp/
 
 !bin/*
+*.syso

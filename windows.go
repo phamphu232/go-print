@@ -26,7 +26,11 @@ func runAsAdmin(exePath string, args string) error {
 	switch args {
 	case "run":
 		targetExe = "cmd.exe"
-		targetArgs = fmt.Sprintf("/s /c \" %q install & %q start \"", exePath, exePath)
+		targetArgs = fmt.Sprintf("/s /c \" %q stop & %q uninstall & %q install & %q start \"", exePath, exePath, exePath, exePath)
+
+	case "restart":
+		targetExe = "cmd.exe"
+		targetArgs = fmt.Sprintf("/s /c \" %q stop & %q uninstall & %q install & %q start \"", exePath, exePath, exePath, exePath)
 
 	case "autostart":
 		targetExe = "cmd.exe"

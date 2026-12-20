@@ -1,8 +1,11 @@
 package main
 
 import (
+	"crypto/rand"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"html"
 	"log"
 	"net/http"
 	"os"
@@ -20,6 +23,21 @@ type Setting struct {
 	AutoUpdate       bool   `json:"auto_update"`
 	LogRetentionDays int    `json:"log_retention_days"`
 	PrintProcessor   string `json:"print_processor"`
+	// Basic auth for the /setting/ pages (the tray opens them with these preset).
+	BasicAuthUser string `json:"basic_auth_user"`
+	BasicAuthPass string `json:"basic_auth_pass"`
+	// AuthToken is required by /print when the request carries print_command.
+	AuthToken string `json:"auth_token"`
+	// AllowedOrigins is a comma-separated CORS origin list; empty or "*" = any.
+	AllowedOrigins string `json:"allowed_origins"`
+}
+
+func generateToken() string {
+	b := make([]byte, 24)
+	if _, err := rand.Read(b); err != nil {
+		return ""
+	}
+	return hex.EncodeToString(b)
 }
 
 var (
@@ -41,11 +59,13 @@ func defaultPrintProcessor() string {
 func defaultSetting() Setting {
 	return Setting{
 		Host:             "127.0.0.1",
-		Port:             6868,
+		Port:             9101,
 		RunAtStartup:     true,
 		AutoUpdate:       true,
 		LogRetentionDays: 30,
 		PrintProcessor:   defaultPrintProcessor(),
+		BasicAuthUser:    "admin",
+		BasicAuthPass:    "91019101",
 	}
 }
 
@@ -66,6 +86,10 @@ func normalizeSetting(s *Setting) {
 
 	if s.LogRetentionDays < 0 {
 		s.LogRetentionDays = def.LogRetentionDays
+	}
+
+	if s.BasicAuthUser == "" || s.BasicAuthPass == "" {
+		s.BasicAuthUser, s.BasicAuthPass = def.BasicAuthUser, def.BasicAuthPass
 	}
 
 	valid := s.PrintProcessor == "cups"
@@ -117,6 +141,14 @@ func loadSetting() {
 		// Do not crash (and crash-loop the service) on a broken file:
 		// run with defaults and leave the file untouched for inspection.
 		log.Printf("Failed to read setting file, using defaults: %v", err)
+	}
+
+	// First run / upgrade: create the secret that protects print_command.
+	if s.AuthToken == "" {
+		s.AuthToken = generateToken()
+		if werr := writeSettingFile(s); werr != nil {
+			log.Printf("Failed to save generated auth token: %v", werr)
+		}
 	}
 
 	settingMu.Lock()
@@ -250,7 +282,7 @@ func editSetting(w http.ResponseWriter, r *http.Request) {
 						</tr>
 						<tr>
 							<td>Listen port:</td>
-							<td><input type="number" name="port" placeholder="6868" value="%d" min="1" max="65535"></td>
+							<td><input type="number" name="port" placeholder="9101" value="%d" min="1" max="65535"></td>
 						</tr>
 						<tr>
 							<td>Print processor:</td>
@@ -271,9 +303,14 @@ func editSetting(w http.ResponseWriter, r *http.Request) {
 							<td><input type="number" name="log_retention_days" placeholder="30" value="%d" min="0" max="65535" width="50px" title="0 = keep forever">&nbsp;days</td>
 						</tr>
 						<tr>
+							<td>Allowed origins:</td>
+							<td><input type="text" name="allowed_origins" placeholder="* (any)" value="%s" title="Comma-separated CORS origins, e.g. https://erp.example.com,https://app.example.com. Empty or * = any"></td>
+						</tr>
+						<tr>
 							<td></td>
 							<td>
 								<button type="submit">Save</button>
+								<a href="/test-print/" style="margin-left:8px;">Test print</a>
 								%s
 							</td>
 						</tr>
@@ -289,6 +326,7 @@ func editSetting(w http.ResponseWriter, r *http.Request) {
 		checked(cfg.RunAtStartup),
 		checked(cfg.AutoUpdate),
 		cfg.LogRetentionDays,
+		html.EscapeString(cfg.AllowedOrigins),
 		func() string {
 			if status == "1" && ref != "" && (strings.Contains(ref, "localhost") || strings.Contains(ref, "127.0.0.1") || strings.Contains(ref, "0.0.0.0")) {
 				return fmt.Sprintf(`<span style="color:green;">%s</span>`, "Saved successfully.")

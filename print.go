@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"context"
+	"crypto/subtle"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -15,6 +16,7 @@ import (
 	"runtime"
 	"strings"
 	"time"
+	"unicode"
 )
 
 func Print(w http.ResponseWriter, r *http.Request) {
@@ -40,6 +42,19 @@ func Print(w http.ResponseWriter, r *http.Request) {
 			sendCallback(callbackURL, requestParams)
 		}
 	}()
+
+	// Running a caller-supplied command requires the shared secret.
+	pCmd, _ := requestParams["print_command"].(string)
+	if pCmd != "" && !authorized(r, requestParams) {
+		status = 0
+		message = "Unauthorized: print_command requires a valid auth token"
+		log.Printf("%s (from %s)", message, r.RemoteAddr)
+		w.WriteHeader(http.StatusUnauthorized)
+		fmt.Fprintln(w, message)
+		return
+	}
+	// Keep the secret out of logs and callbacks.
+	delete(requestParams, "auth_token")
 
 	jsonRequestParams, err := json.Marshal(requestParams)
 	if err != nil {
@@ -70,9 +85,13 @@ func Print(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// Prefer print command from request
-	pCmd, _ := requestParams["print_command"].(string)
 	if pCmd != "" {
-		printCommand = fmt.Sprintf("%s %s", pCmd, saveFilePath)
+		quotedPath := "\"" + saveFilePath + "\""
+		if strings.Contains(pCmd, "{file}") {
+			printCommand = strings.ReplaceAll(pCmd, "{file}", quotedPath)
+		} else {
+			printCommand = pCmd + " " + quotedPath
+		}
 	} else {
 		switch runtime.GOOS {
 		case "windows":
@@ -136,10 +155,6 @@ const (
 	maxDownloadSize = 200 << 20 // 200 MiB
 )
 
-var invalidFileChars = strings.NewReplacer(
-	"<", "_", ">", "_", ":", "_", "\"", "_", "/", "_", "\\", "_", "|", "_", "?", "_", "*", "_",
-)
-
 // fileNameFromURL derives a safe local file name from the URL *path*
 // (query string and fragment are ignored).
 func fileNameFromURL(rawURL string) string {
@@ -151,13 +166,38 @@ func fileNameFromURL(rawURL string) string {
 		name = ""
 	}
 
-	name = invalidFileChars.Replace(strings.TrimSpace(name))
+	// Keep only letters, digits and . _ - ( ) so the name is inert in a shell.
+	name = strings.Map(func(r rune) rune {
+		if unicode.IsLetter(r) || unicode.IsDigit(r) || strings.ContainsRune("._-()", r) {
+			return r
+		}
+		return '_'
+	}, strings.TrimSpace(name))
 	name = strings.Trim(name, ". ")
 	if name == "" {
 		name = "unknown"
 	}
 
 	return name
+}
+
+// authorized checks the shared secret from the Authorization (Bearer),
+// X-Auth-Token header or the auth_token param, in constant time.
+func authorized(r *http.Request, params map[string]interface{}) bool {
+	want := getSetting().AuthToken
+	if want == "" {
+		return false
+	}
+
+	got := strings.TrimSpace(strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer "))
+	if got == "" {
+		got = r.Header.Get("X-Auth-Token")
+	}
+	if got == "" {
+		got, _ = params["auth_token"].(string)
+	}
+
+	return subtle.ConstantTimeCompare([]byte(got), []byte(want)) == 1
 }
 
 func downloadFile(rawURL string, saveDir string) (string, error) {
@@ -324,7 +364,9 @@ func buildPrintCommandWithGhostscript(requestParams map[string]interface{}, file
 }
 
 func buildPrintCommandWithSumatraPDF(requestParams map[string]interface{}, filePath string) string {
+	// Ref: https://www.sumatrapdfreader.org/docs/Printing
 	// Ref: https://www.sumatrapdfreader.org/docs/Command-line-arguments
+
 	var printCommand string
 
 	var printSettings []string

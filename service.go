@@ -8,6 +8,8 @@ import (
 	"github.com/kardianos/service"
 )
 
+const serviceArg = "--service"
+
 type program struct{}
 
 func initService() service.Service {
@@ -19,6 +21,11 @@ func initService() service.Service {
 		Description: "Go Print Service",
 
 		WorkingDirectory: filepath.Dir(exePath),
+
+		// Explicit marker for "launched by the service manager". On macOS
+		// service.Interactive() is just "parent pid != 1", which is also true
+		// for an app opened from Finder/open, so it cannot tell them apart.
+		Arguments: []string{serviceArg},
 	}
 
 	prg := &program{}

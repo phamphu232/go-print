@@ -3,7 +3,6 @@ package main
 import (
 	_ "embed"
 	"fmt"
-	"net/http"
 	"net/url"
 	"os"
 	"os/exec"
@@ -46,22 +45,23 @@ var (
 	menuSetting *systray.MenuItem
 )
 
-var serviceStatus atomic.Bool
+// lastState is -1 until the first update, so the first one always applies.
+var lastState atomic.Int32
 
-var pingClient = &http.Client{Timeout: 2 * time.Second}
+func init() { lastState.Store(-1) }
 
 func updateTrayStatus(force bool) {
-	isRunning := isServiceRunning()
+	state := getServiceState()
 
-	if !force && isRunning == serviceStatus.Load() {
+	if !force && int32(state) == lastState.Load() {
 		return
 	}
 
-	serviceStatus.Store(isRunning)
+	lastState.Store(int32(state))
 	cfg := getSetting()
 
-	switch isRunning {
-	case true:
+	switch state {
+	case stateEnabled:
 		systray.SetIcon(runningIcon)
 		systray.SetTooltip("Go Print: Running")
 		menuStatus.SetTitle(fmt.Sprintf("Listen: %s:%d", cfg.Host, cfg.Port))
@@ -71,27 +71,26 @@ func updateTrayStatus(force bool) {
 		menuRestart.Show()
 		menuSetting.Show()
 
-	case false:
+	case stateDisabled:
 		systray.SetIcon(stoppedIcon)
 		systray.SetTooltip("Go Print: Stopped")
 		menuStatus.SetTitle("Go Print: Stopped")
 
 		menuStart.Show()
 		menuStop.Hide()
+		menuRestart.Show()
+		menuSetting.Show()
+
+	default:
+		systray.SetIcon(stoppedIcon)
+		systray.SetTooltip("Go Print: Service not running")
+		menuStatus.SetTitle("Service not running")
+
+		menuStart.Show()
+		menuStop.Hide()
 		menuRestart.Hide()
 		menuSetting.Hide()
 	}
-}
-
-func isServiceRunning() bool {
-	cfg := getSetting()
-	resp, err := pingClient.Get(fmt.Sprintf("http://%s:%d/ping", cfg.Host, cfg.Port))
-	if err != nil {
-		return false
-	}
-	defer resp.Body.Close()
-
-	return resp.StatusCode == http.StatusOK
 }
 
 func onReady() {
@@ -117,19 +116,9 @@ func onReady() {
 			time.Sleep(2 * time.Second)
 
 			// The service process owns setting.json; pick up its changes
-			// (e.g. a new port) so the tray keeps pinging the right address.
+			// (e.g. a new port) so the tray keeps calling the right address.
 			old, cur, changed := reloadSetting()
-			force := false
-			if changed {
-				force = old.Host != cur.Host || old.Port != cur.Port
-				if old.RunAtStartup != cur.RunAtStartup {
-					if cur.RunAtStartup {
-						controlService("autostart")
-					} else {
-						controlService("stop")
-					}
-				}
-			}
+			force := changed && (old.Host != cur.Host || old.Port != cur.Port)
 
 			updateTrayStatus(force)
 		}
@@ -144,26 +133,28 @@ func onReady() {
 			case <-menuLog.ClickedCh:
 				openTodayLog()
 
+			// Start/Stop/Restart talk to the running service over /control/
+			// and need no admin rights; only Start on a missing service
+			// falls back to an elevated install (see startPrinting).
 			case <-menuStart.ClickedCh:
-				if !isServiceRunning() {
-					controlService("run")
-				}
+				startPrinting()
+				updateTrayStatus(true)
 
 			case <-menuStop.ClickedCh:
-				if isServiceRunning() {
-					controlService("stop")
-				}
+				stopPrinting()
+				updateTrayStatus(true)
 
 			case <-menuRestart.ClickedCh:
-				controlService("restart")
+				restartPrinting()
+				time.Sleep(time.Second)
+				updateTrayStatus(true)
 
 			case <-menuSetting.ClickedCh:
 				openBrowser(settingURL())
 
 			case <-mExit.ClickedCh:
-				if isServiceRunning() {
-					controlService("stop")
-				}
+				// Quitting the tray leaves the service and its state alone,
+				// like closing a VPN client UI does not disconnect.
 				systray.Quit()
 				os.Exit(0)
 			}

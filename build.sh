@@ -23,6 +23,7 @@ rm -f "${BIN_DIR}"/${APP_NAME}-*.zip "${BIN_DIR}/${APP_NAME}.app.zip"
 mkdir -p "${BIN_DIR}"
 PWD_BIN="$(cd "${BIN_DIR}" && pwd)"
 
+build_macos() {
 echo "==> 1. Biên dịch ứng dụng Go..."
 GOOS=darwin GOARCH=arm64 CGO_ENABLED=1 go build -ldflags="${LDFLAGS}" -o "${APP_DIR}/Contents/MacOS/${APP_NAME}" .
 
@@ -83,6 +84,14 @@ touch "${APP_DIR}"
 echo "==> 6. Đóng gói ZIP chuẩn (Không chứa đường dẫn dư thừa)..."
 (cd "${STAGE}/macos" && zip -qr "${PWD_BIN}/${APP_NAME}-macos-arm64.zip" "${APP_NAME}")
 echo "==> Hoàn tất! File nén macOS: ${BIN_DIR}/${APP_NAME}-macos-arm64.zip"
+}
+
+# macOS cần cgo + macOS SDK (systray dùng Cocoa) và sips/iconutil, nên chỉ build được trên Mac.
+if [ "$HOST" = "macos" ]; then
+    build_macos
+else
+    echo "==> Bỏ qua bản macOS: chỉ build được trên máy Mac (cần cgo + macOS SDK)."
+fi
 
 echo "==> 7. Biên dịch cho Windows..."
 go-winres make

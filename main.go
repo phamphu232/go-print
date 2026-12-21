@@ -44,15 +44,16 @@ func main() {
 		}
 		defer fileLock.Unlock()
 
-		// Do this off the main thread: the admin prompt and the ping block, and
-		// on macOS the app must reach its event loop (systray.Run) promptly or
-		// it is reported as "not responding".
+		// The service is meant to run all the time; whether it prints is its
+		// own runtime state (see control.go). Only when it is missing (not
+		// installed, stopped, or an old build) is it repaired here, which is
+		// the one case that needs an admin prompt.
+		//
+		// Do this off the main thread: the admin prompt and the request block,
+		// and on macOS the app must reach its event loop (systray.Run)
+		// promptly or it is reported as "not responding".
 		go func() {
-			running := isServiceRunning()
-			runAtStartup := getSetting().RunAtStartup
-			if running && !runAtStartup {
-				controlService("stop")
-			} else if !running && runAtStartup {
+			if getSetting().RunAtStartup && getServiceState() == stateDown {
 				controlService("run")
 			}
 		}()

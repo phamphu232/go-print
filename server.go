@@ -54,7 +54,7 @@ func startServer(host string, port int) error {
 	}
 
 	srv := &http.Server{
-		Handler:           logRequestMiddleware(corsMiddleware(setupRoutes())),
+		Handler:           logRequestMiddleware(corsMiddleware(pausableMiddleware(setupRoutes()))),
 		ReadHeaderTimeout: 10 * time.Second,
 		ReadTimeout:       60 * time.Second,
 		IdleTimeout:       120 * time.Second,

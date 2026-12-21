@@ -354,9 +354,8 @@ func updateSetting(w http.ResponseWriter, r *http.Request) {
 	var newPort int
 	fmt.Sscan(r.FormValue("port"), &newPort)
 
-	// Note: RunAtStartup is applied by the tray (which can elevate and has a
-	// UI session). The service must not reinstall itself from inside a
-	// request, because that would kill this very process mid-response.
+	// RunAtStartup only takes effect at the next service start: it decides
+	// whether printing starts enabled. The current state is left as is.
 	modifySetting(func(s *Setting) {
 		s.RunAtStartup = r.FormValue("run_at_startup") == "on"
 		s.AutoUpdate = r.FormValue("auto_update") == "on"

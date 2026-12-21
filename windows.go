@@ -24,15 +24,9 @@ func runAsAdmin(exePath string, args string) error {
 	var targetArgs string
 
 	switch args {
+	// "run" (re)installs and starts the service: the only elevated action
+	// the tray still needs, used when the service is missing.
 	case "run":
-		targetExe = "cmd.exe"
-		targetArgs = fmt.Sprintf("/s /c \" %q stop & %q uninstall & %q install & %q start \"", exePath, exePath, exePath, exePath)
-
-	case "restart":
-		targetExe = "cmd.exe"
-		targetArgs = fmt.Sprintf("/s /c \" %q stop & %q uninstall & %q install & %q start \"", exePath, exePath, exePath, exePath)
-
-	case "autostart":
 		targetExe = "cmd.exe"
 		targetArgs = fmt.Sprintf("/s /c \" %q stop & %q uninstall & %q install & %q start \"", exePath, exePath, exePath, exePath)
 

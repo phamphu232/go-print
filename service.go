@@ -26,6 +26,13 @@ func initService() service.Service {
 		// service.Interactive() is just "parent pid != 1", which is also true
 		// for an app opened from Finder/open, so it cannot tell them apart.
 		Arguments: []string{serviceArg},
+
+		// The service must always be up (the tray only enables/disables
+		// printing through it). launchd defaults RunAtLoad to false.
+		Option: service.KeyValue{
+			"RunAtLoad": true,
+			"KeepAlive": true,
+		},
 	}
 
 	prg := &program{}
@@ -39,6 +46,11 @@ func initService() service.Service {
 
 // Logic for service
 func (p *program) Start(s service.Service) error {
+	// RunAtStartup now means "printing is on when the service starts"; the
+	// service itself is always installed with automatic start.
+	printingEnabled.Store(getSetting().RunAtStartup)
+	writeControlToken()
+
 	// Bind synchronously so a failure is reported to the service manager
 	// instead of leaving a "running" service that listens on nothing.
 	return startServer("", 0)

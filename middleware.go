@@ -21,7 +21,7 @@ func (w *statusWriter) WriteHeader(status int) {
 // logRequestMiddleware intercepts HTTP requests to log them
 func logRequestMiddleware(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path == "/ping" || r.URL.Path == "/favicon.ico" {
+		if r.URL.Path == "/ping" || r.URL.Path == "/favicon.ico" || r.URL.Path == "/control/status" {
 			next.ServeHTTP(w, r)
 			return
 		}
@@ -40,6 +40,12 @@ func logRequestMiddleware(next http.Handler) http.Handler {
 // corsMiddleware adds CORS headers to responses
 func corsMiddleware(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		// /control/ is for the local tray only: never let a web page call it.
+		if strings.HasPrefix(r.URL.Path, "/control/") {
+			next.ServeHTTP(w, r)
+			return
+		}
+
 		allowed := strings.TrimSpace(getSetting().AllowedOrigins)
 		origin := r.Header.Get("Origin")
 		if allowed == "" || allowed == "*" {
@@ -53,8 +59,15 @@ func corsMiddleware(next http.Handler) http.Handler {
 				}
 			}
 		}
-		// "*" does not cover Authorization, so list headers explicitly.
-		w.Header().Set("Access-Control-Allow-Headers", "Authorization, Content-Type, X-Auth-Token, X-Requested-With")
+		// Echo back whatever headers the preflight asks for (e.g. X-CSRF-TOKEN
+		// added globally by $.ajaxSetup); a fixed list rejects any custom header.
+		// "*" is not used because it does not cover Authorization.
+		if reqHeaders := r.Header.Get("Access-Control-Request-Headers"); reqHeaders != "" {
+			w.Header().Set("Access-Control-Allow-Headers", reqHeaders)
+			w.Header().Add("Vary", "Access-Control-Request-Headers")
+		} else {
+			w.Header().Set("Access-Control-Allow-Headers", "Authorization, Content-Type, X-Auth-Token, X-Requested-With")
+		}
 		w.Header().Set("Access-Control-Allow-Methods", "GET, POST, PUT, DELETE, OPTIONS, HEAD")
 		w.Header().Set("Access-Control-Allow-Private-Network", "true")
 		w.Header().Set("Access-Control-Max-Age", "43200")

@@ -97,7 +97,6 @@ Mở `http://127.0.0.1:9101/setting/` trên trình duyệt (hoặc truy cập `/
 | `run_as_service` | `true` | Tự cài/chạy service cùng hệ điều hành |
 | `auto_update` | `true` | Dự phòng, tính năng tự cập nhật **chưa được cài đặt** |
 | `log_retention_days` | `30` | Số ngày giữ log và file tải về; `0` = giữ vĩnh viễn |
-| `print_processor` | Windows: `ghostscript`; khác: `cups` | Windows: `ghostscript` hoặc `sumatra-pdf`. macOS/Linux: `cups` |
 
 Giá trị không hợp lệ sẽ tự được thay bằng mặc định. Nếu file bị lỗi cú pháp, ứng dụng chạy bằng mặc định và giữ nguyên file để bạn kiểm tra.
 
@@ -125,7 +124,7 @@ curl http://127.0.0.1:9101/pc-info
 curl http://127.0.0.1:9101/printer-info
 ```
 
-Dùng đúng tên máy in trả về ở đây cho tham số `printer_name`.
+Server dùng đúng tên máy in trả về ở đây khi tạo `print_command`.
 
 ### 3.2. In file
 
@@ -136,8 +135,9 @@ curl -X POST http://127.0.0.1:9101/print \
   -H "Content-Type: application/json" \
   -d '{
     "file_url": "https://example.com/invoice.pdf",
-    "printer_name": "HP LaserJet",
-    "copies": 2,
+    "print_command": "lp -d \"HP_LaserJet\" -n 2 {file}",
+    "expires": 1798000000,
+    "signature": "<chữ ký do server tạo>",
     "delete_after_print": true,
     "callback_url": "https://example.com/print-result"
   }'
@@ -151,7 +151,9 @@ await fetch('http://127.0.0.1:9101/print', {
   headers: { 'Content-Type': 'application/json' },
   body: JSON.stringify({
     file_url: 'https://example.com/invoice.pdf',
-    printer_name: 'HP LaserJet',
+    print_command, // server tạo
+    expires,
+    signature,
   }),
 });
 ```
@@ -161,25 +163,28 @@ await fetch('http://127.0.0.1:9101/print', {
 | Tham số | Mô tả |
 |---|---|
 | `file_url` | **Bắt buộc.** URL file cần in (tối đa 200 MiB, timeout tải 180 giây) |
-| `printer_name` (hoặc `printer_id`) | Tên máy in. Bỏ trống = máy in mặc định |
-| `copies` | Số bản in |
-| `page_list` | Trang cần in, ví dụ `1-3,5` |
-| `paper_size` | Khổ giấy, ví dụ `A4` |
-| `orientation` | Hướng giấy: `portrait` / `landscape` |
 | `delete_after_print` | `true` để xóa file sau khi in (kể cả khi in lỗi) |
 | `callback_url` | URL nhận kết quả (POST JSON) sau khi in |
-| `print_command` | Ghi đè hoàn toàn: lệnh tùy ý, file được nối vào cuối. Yêu cầu HTTP Basic auth (user/password của trang Setting) |
-| `other_options` | Tùy chọn thô thêm vào lệnh |
+| `print_command` | **Bắt buộc.** Lệnh in do server tạo. `{file}` được thay bằng đường dẫn file đã tải (đã có dấu ngoặc kép); không có `{file}` thì file được nối vào cuối |
+| `expires`, `signature` | **Bắt buộc.** Xem bên dưới |
+| `overwrite` | `true` để ghi đè file trùng tên |
 
-#### Tham số theo bộ xử lý in
+Lệnh chạy trong thư mục của ứng dụng, nên trên Windows có thể viết `bin\SumatraPDF64.exe -print-to "Tên máy in" -silent {file}` hoặc `bin\gswin64c.exe ...`.
 
-| Bộ xử lý | Tham số riêng |
-|---|---|
-| **CUPS** (macOS/Linux) | `duplex` (vd `sides=two-sided-long-edge`), `other_settings` |
-| **Ghostscript** (Windows) | `page_width` + `page_height` (đơn vị point, dùng khi không có `paper_size`) |
-| **SumatraPDF** (Windows) | `scale`, `color`, `duplex`, `bin`, `other_settings` |
+#### Ký request có `print_command`
 
-Trên Windows có thể chọn bộ xử lý cho từng request bằng `print_processor` (`ghostscript` hoặc `sumatra-pdf`); nếu không truyền sẽ dùng giá trị trong cài đặt.
+Khóa ký là hostname của máy in (trường `pc_id` trong `/pc-info`) nối liền với ngày hôm nay (`yyyy-mm-dd`, theo giờ của máy in), ví dụ `PC-KHO-012026-12-22`.
+
+```php
+date_default_timezone_set('Asia/Tokyo'); // phải trùng múi giờ của máy in
+$secretKey = $pcId . date('Y-m-d');
+$expires = time() + 60; // Unix timestamp, hết hạn sau 60 giây
+$signature = hash_hmac('sha256', $expires . "\n" . $fileUrl . "\n" . $printCommand, $secretKey);
+```
+
+**Lưu ý:** hostname và ngày đều không bí mật, nên ai truy cập được `/print` cũng tự tạo được chữ ký. Cơ chế này không xác thực người gọi.
+
+Gửi `file_url`, `print_command`, `expires`, `signature` đúng như giá trị đã ký. Sai chữ ký hoặc hết hạn sẽ nhận HTTP 401. Trong thời hạn, cùng một request có thể được gửi lại.
 
 #### Callback
 
@@ -193,7 +198,7 @@ Nếu có `callback_url`, go-print POST JSON gồm toàn bộ tham số gốc c�
 
 - File được tải về `downloads/<yyyy>/<mm>/<dd>/`. Trùng tên sẽ thành `name(1).pdf`.
 - Lệnh in bị hủy sau 5 phút.
-- `print_command`, `other_options` và `other_settings` được chạy qua shell (`cmd /C` hoặc `sh -c`). Chỉ cho phép nguồn tin cậy gọi `/print`.
+- `print_command` được chạy qua shell (`cmd /C` hoặc `sh -c`). Chỉ cho phép nguồn tin cậy gọi `/print`.
 - Tên file lấy từ phần đường dẫn của URL, bỏ query string.
 
 ---

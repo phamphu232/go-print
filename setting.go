@@ -8,7 +8,6 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
-	"runtime"
 	"strconv"
 	"strings"
 	"sync"
@@ -20,9 +19,7 @@ type Setting struct {
 	RunAsService     bool   `json:"run_as_service"`
 	AutoUpdate       bool   `json:"auto_update"`
 	LogRetentionDays int    `json:"log_retention_days"`
-	PrintProcessor   string `json:"print_processor"`
-	// Basic auth for the /setting/ pages (the tray opens them with these preset)
-	// and for /print when the request carries print_command.
+	// Basic auth for the /setting/ pages (the tray opens them with these preset).
 	BasicAuthUser string `json:"basic_auth_user"`
 	BasicAuthPass string `json:"basic_auth_pass"`
 	// AllowedOrigins is a comma-separated CORS origin list; empty or "*" = any.
@@ -38,13 +35,6 @@ func settingFilePath() string {
 	return filepath.Join(baseDir(), "setting.json")
 }
 
-func defaultPrintProcessor() string {
-	if runtime.GOOS == "windows" {
-		return "ghostscript"
-	}
-	return "cups"
-}
-
 func defaultSetting() Setting {
 	return Setting{
 		Host:             "127.0.0.1",
@@ -52,7 +42,6 @@ func defaultSetting() Setting {
 		RunAsService:     true,
 		AutoUpdate:       true,
 		LogRetentionDays: 30,
-		PrintProcessor:   defaultPrintProcessor(),
 		BasicAuthUser:    "admin",
 		BasicAuthPass:    "91019101",
 	}
@@ -81,13 +70,6 @@ func normalizeSetting(s *Setting) {
 		s.BasicAuthUser, s.BasicAuthPass = def.BasicAuthUser, def.BasicAuthPass
 	}
 
-	valid := s.PrintProcessor == "cups"
-	if runtime.GOOS == "windows" {
-		valid = s.PrintProcessor == "ghostscript" || s.PrintProcessor == "sumatra-pdf"
-	}
-	if !valid {
-		s.PrintProcessor = def.PrintProcessor
-	}
 }
 
 // getSetting returns a snapshot copy of the current setting.
@@ -194,14 +176,6 @@ func editSetting(w http.ResponseWriter, r *http.Request) {
 	cfg := getSetting()
 	status := r.URL.Query().Get("status")
 	ref := r.Referer()
-	processorOptions := ""
-	if runtime.GOOS == "windows" {
-		processorOptions = fmt.Sprintf("<option value=\"ghostscript\" %s>Ghostscript</option>", selected(cfg.PrintProcessor, "ghostscript"))
-		processorOptions += fmt.Sprintf("<option value=\"sumatra-pdf\" %s>Sumatra-PDF</option>", selected(cfg.PrintProcessor, "sumatra-pdf"))
-	} else {
-		processorOptions = fmt.Sprintf("<option value=\"cups\" %s>CUPS</option>", selected(cfg.PrintProcessor, "cups"))
-	}
-
 	fmt.Fprintf(
 		w,
 		`
@@ -231,7 +205,7 @@ func editSetting(w http.ResponseWriter, r *http.Request) {
 				table {
 					width: 100%%;
 				}
-				input[type="text"], input[type="number"], select {
+				input[type="text"], input[type="number"] {
 					padding: 5px;
 				}
 				input[type="text"] {
@@ -272,10 +246,6 @@ func editSetting(w http.ResponseWriter, r *http.Request) {
 							<td><input type="number" name="port" placeholder="9101" value="%d" min="1" max="65535"></td>
 						</tr>
 						<tr>
-							<td>Print processor:</td>
-							<td><select name="print_processor">%s</select></td>
-						</tr>
-						<tr>
 							<td>Run as service:</td>
 							<td><input type="checkbox" name="run_as_service" %s></td>
 						</tr>
@@ -310,7 +280,6 @@ func editSetting(w http.ResponseWriter, r *http.Request) {
 					<tr><th align="left">Method</th><th align="left">Endpoint</th><th align="left">Description</th></tr>
 					<tr><td>GET</td><td><a href="/pc-info">/pc-info</a></td><td>PC information</td></tr>
 					<tr><td>GET</td><td><a href="/printer-info">/printer-info</a></td><td>List of printers</td></tr>
-					<tr><td>GET</td><td><a href="/test-print/">/test-print/</a></td><td>Test print page (basic auth)</td></tr>
 				</table>
 			</fieldset>
 		</body>
@@ -318,7 +287,6 @@ func editSetting(w http.ResponseWriter, r *http.Request) {
 		`,
 		cfg.Host,
 		cfg.Port,
-		processorOptions,
 		checked(cfg.RunAsService),
 		checked(cfg.AutoUpdate),
 		cfg.LogRetentionDays,
@@ -359,7 +327,6 @@ func updateSetting(w http.ResponseWriter, r *http.Request) {
 		if days, err := strconv.Atoi(r.FormValue("log_retention_days")); err == nil {
 			s.LogRetentionDays = days
 		}
-		s.PrintProcessor = r.FormValue("print_processor")
 		s.AllowedOrigins = normalizeOrigins(r.FormValue("allowed_origins"))
 	})
 
@@ -382,13 +349,6 @@ func updateSetting(w http.ResponseWriter, r *http.Request) {
 func checked(v bool) string {
 	if v {
 		return "checked"
-	}
-	return ""
-}
-
-func selected(v string, value string) string {
-	if v == value {
-		return "selected"
 	}
 	return ""
 }

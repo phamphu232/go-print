@@ -12,7 +12,6 @@ import (
 	"os"
 	"path"
 	"path/filepath"
-	"runtime"
 	"strings"
 	"time"
 	"unicode"
@@ -42,6 +41,11 @@ func Print(w http.ResponseWriter, r *http.Request) {
 		}
 	}()
 
+	// Keep the signature out of logs and callbacks: until it expires, whoever
+	// reads it could replay the request.
+	signature, _ := requestParams["signature"].(string)
+	delete(requestParams, "signature")
+
 	jsonRequestParams, err := json.Marshal(requestParams)
 	if err != nil {
 		message = fmt.Sprintf("Failed to marshal params: %v", err)
@@ -52,11 +56,17 @@ func Print(w http.ResponseWriter, r *http.Request) {
 
 	log.Printf("Print request: %s", string(jsonRequestParams))
 
-	// Running a caller-supplied command requires the Basic auth login.
+	// The server builds the print command; it is only run when signed.
 	pCmd, _ := requestParams["print_command"].(string)
-	if pCmd != "" && !validBasicAuth(r) {
-		status = 0
-		message = "Unauthorized: print_command requires Basic auth"
+	if pCmd == "" {
+		message = "No print_command"
+		log.Printf("%s", message)
+		w.WriteHeader(http.StatusBadRequest)
+		fmt.Fprintln(w, message)
+		return
+	}
+	if !validSignature(requestParams, signature) {
+		message = "Unauthorized: print_command requires a valid, unexpired signature"
 		log.Printf("%s (from %s)", message, r.RemoteAddr)
 		w.WriteHeader(http.StatusUnauthorized)
 		fmt.Fprintln(w, message)
@@ -81,34 +91,11 @@ func Print(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Prefer print command from request
-	if pCmd != "" {
-		quotedPath := "\"" + saveFilePath + "\""
-		if strings.Contains(pCmd, "{file}") {
-			printCommand = strings.ReplaceAll(pCmd, "{file}", quotedPath)
-		} else {
-			printCommand = pCmd + " " + quotedPath
-		}
+	quotedPath := "\"" + saveFilePath + "\""
+	if strings.Contains(pCmd, "{file}") {
+		printCommand = strings.ReplaceAll(pCmd, "{file}", quotedPath)
 	} else {
-		switch runtime.GOOS {
-		case "windows":
-			printProcessor, hasRequestPrintProcessor := requestParams["print_processor"].(string)
-			if hasRequestPrintProcessor {
-				printProcessor = strings.ToLower(printProcessor)
-			}
-
-			if hasRequestPrintProcessor && printProcessor == "sumatra-pdf" {
-				printCommand = buildPrintCommandWithSumatraPDF(requestParams, saveFilePath)
-			} else if hasRequestPrintProcessor && printProcessor == "ghostscript" {
-				printCommand = buildPrintCommandWithGhostscript(requestParams, saveFilePath)
-			} else if getSetting().PrintProcessor == "sumatra-pdf" {
-				printCommand = buildPrintCommandWithSumatraPDF(requestParams, saveFilePath)
-			} else {
-				printCommand = buildPrintCommandWithGhostscript(requestParams, saveFilePath)
-			}
-		default:
-			printCommand = buildPrintCommandWithCUPS(requestParams, saveFilePath)
-		}
+		printCommand = pCmd + " " + quotedPath
 	}
 
 	log.Printf("Print command: %s", printCommand)
@@ -123,28 +110,30 @@ func Print(w http.ResponseWriter, r *http.Request) {
 		}()
 	}
 
-	if printCommand != "" {
-		ctx, cancel := context.WithTimeout(context.Background(), printTimeout)
-		defer cancel()
+	ctx, cancel := context.WithTimeout(context.Background(), printTimeout)
+	defer cancel()
 
-		out, err := shellCommand(ctx, printCommand).CombinedOutput()
+	cmd := shellCommand(ctx, printCommand)
+	// So commands can use paths relative to the app, e.g. bin\SumatraPDF64.exe;
+	// a service does not necessarily start in its own folder.
+	cmd.Dir = baseDir()
+	out, err := cmd.CombinedOutput()
 
-		if err != nil {
-			if ctx.Err() == context.DeadlineExceeded {
-				message = fmt.Sprintf("⚠️ Print command timed out after %v: %s", printTimeout, saveFilePath)
-			} else {
-				message = fmt.Sprintf("⚠️ Failed to print file: %s, Error: %v, Output: %s", saveFilePath, err, string(out))
-			}
-			log.Printf("%s", message)
-			fmt.Fprintln(w, message)
-			return
+	if err != nil {
+		if ctx.Err() == context.DeadlineExceeded {
+			message = fmt.Sprintf("⚠️ Print command timed out after %v: %s", printTimeout, saveFilePath)
+		} else {
+			message = fmt.Sprintf("⚠️ Failed to print file: %s, Error: %v, Output: %s", saveFilePath, err, string(out))
 		}
-
-		status = 1
-		message = fmt.Sprintf("✅ File printed successfully!, 🖨️ Output: %s", string(out))
 		log.Printf("%s", message)
 		fmt.Fprintln(w, message)
+		return
 	}
+
+	status = 1
+	message = fmt.Sprintf("✅ File printed successfully!, 🖨️ Output: %s", string(out))
+	log.Printf("%s", message)
+	fmt.Fprintln(w, message)
 }
 
 const (
@@ -249,175 +238,6 @@ func downloadFile(rawURL string, saveDir string, overwrite bool) (string, error)
 	}
 
 	return destPath, nil
-}
-
-func buildPrintCommandWithCUPS(requestParams map[string]interface{}, filePath string) string {
-	// Ref: https://www.cups.org/doc/man-lp.html
-	var options []string
-
-	printerName, _ := requestParams["printer_name"].(string)
-	if printerName == "" {
-		printerName, _ = requestParams["printer_id"].(string)
-	}
-
-	if printerName != "" {
-		options = append(options, fmt.Sprintf("-d \"%s\"", printerName))
-	}
-
-	if copies, ok := paramInt(requestParams["copies"]); ok && copies > 1 {
-		options = append(options, fmt.Sprintf("-n %d", copies))
-	}
-
-	if pageList, ok := requestParams["page_list"].(string); ok && pageList != "" {
-		options = append(options, fmt.Sprintf("-P %s", pageList))
-	}
-
-	if orientation, ok := requestParams["orientation"].(string); ok && orientation != "" {
-		options = append(options, fmt.Sprintf("-o %s", orientation))
-	}
-
-	if duplex, ok := requestParams["duplex"].(string); ok && duplex != "" {
-		options = append(options, fmt.Sprintf("-o %s", duplex))
-	}
-
-	if paperSize, ok := requestParams["paper_size"].(string); ok && paperSize != "" {
-		options = append(options, fmt.Sprintf("-o media=%s", paperSize))
-	}
-
-	if otherSettings, ok := requestParams["other_settings"].(string); ok && otherSettings != "" {
-		options = append(options, otherSettings)
-	}
-
-	if otherOptions, ok := requestParams["other_options"].(string); ok && otherOptions != "" {
-		options = append(options, otherOptions)
-	}
-
-	printCommand := fmt.Sprintf("lp %s \"%s\"", strings.Join(options, " "), filePath)
-
-	return printCommand
-}
-
-func buildPrintCommandWithGhostscript(requestParams map[string]interface{}, filePath string) string {
-	archNumber := strings.TrimLeft(runtime.GOARCH, "abcdefghijklmnopqrstuvwxyz")
-
-	gsExe := filepath.Join(baseDir(), "bin", fmt.Sprintf("gswin%sc.exe", archNumber))
-
-	var gsOptions []string
-	gsOptions = append(gsOptions, "-dNOPAUSE")
-	gsOptions = append(gsOptions, "-dNOPROMPT")
-	gsOptions = append(gsOptions, "-dNoCancel")
-	gsOptions = append(gsOptions, "-dSAFER")
-	gsOptions = append(gsOptions, "-dBATCH")
-
-	printerName, _ := requestParams["printer_name"].(string)
-	if printerName == "" {
-		printerName, _ = requestParams["printer_id"].(string)
-	}
-
-	if printerName != "" {
-		gsOptions = append(gsOptions, "-sDEVICE=mswinpr2")
-		gsOptions = append(gsOptions, fmt.Sprintf("-sOutputFile=\"%%printer%%%s\"", printerName))
-	}
-
-	if paperSize, ok := requestParams["paper_size"].(string); ok && paperSize != "" {
-		gsOptions = append(gsOptions, fmt.Sprintf("-sPAPERSIZE=%s", strings.ToLower(paperSize)))
-	} else if pageWith, ok := requestParams["page_width"].(string); ok && pageWith != "" {
-		if pageHeight, ok := requestParams["page_height"].(string); ok && pageHeight != "" {
-			gsOptions = append(gsOptions, "-dFIXEDMEDIA")
-			gsOptions = append(gsOptions, "-dPDFFitPage")
-			gsOptions = append(gsOptions, fmt.Sprintf("-dDEVICEWIDTHPOINTS=%s", pageWith))
-			gsOptions = append(gsOptions, fmt.Sprintf("-dDEVICEHEIGHTPOINTS=%s", pageHeight))
-		}
-	}
-
-	if orientation, ok := requestParams["orientation"].(string); ok && orientation != "" {
-		switch strings.ToLower(orientation) {
-		case "landscape":
-			gsOptions = append(gsOptions, "-c \"<</Orientation 3>> setpagedevice\"")
-		case "portrait":
-			gsOptions = append(gsOptions, "-c \"<</Orientation 1>> setpagedevice\"")
-		}
-	}
-
-	if pageList, ok := requestParams["page_list"].(string); ok && pageList != "" {
-		gsOptions = append(gsOptions, fmt.Sprintf("-sPageList=%s", pageList))
-	}
-
-	if otherOptions, ok := requestParams["other_options"].(string); ok && otherOptions != "" {
-		gsOptions = append(gsOptions, otherOptions)
-	}
-
-	printCommand := fmt.Sprintf("\"%s\" %s -f \"%s\"", gsExe, strings.Join(gsOptions, " "), filePath)
-
-	return printCommand
-}
-
-func buildPrintCommandWithSumatraPDF(requestParams map[string]interface{}, filePath string) string {
-	// Ref: https://www.sumatrapdfreader.org/docs/Printing
-	// Ref: https://www.sumatrapdfreader.org/docs/Command-line-arguments
-
-	var printCommand string
-
-	var printSettings []string
-
-	if pageList, ok := requestParams["page_list"].(string); ok && pageList != "" {
-		printSettings = append(printSettings, pageList)
-	}
-
-	if orientation, ok := requestParams["orientation"].(string); ok && orientation != "" {
-		printSettings = append(printSettings, orientation)
-	}
-
-	if scale, ok := requestParams["scale"].(string); ok && scale != "" {
-		printSettings = append(printSettings, scale)
-	}
-
-	if color, ok := requestParams["color"].(string); ok && color != "" {
-		printSettings = append(printSettings, color)
-	}
-
-	if duplex, ok := requestParams["duplex"].(string); ok && duplex != "" {
-		printSettings = append(printSettings, duplex)
-	}
-
-	if bin, ok := requestParams["bin"].(string); ok && bin != "" {
-		printSettings = append(printSettings, bin)
-	}
-
-	if paperSize, ok := requestParams["paper_size"].(string); ok && paperSize != "" {
-		printSettings = append(printSettings, paperSize)
-	}
-
-	if copies, ok := paramInt(requestParams["copies"]); ok && copies > 0 {
-		printSettings = append(printSettings, fmt.Sprintf("%dx", copies))
-	}
-
-	if otherSettings, ok := requestParams["other_settings"].(string); ok && otherSettings != "" {
-		printSettings = append(printSettings, otherSettings)
-	}
-
-	otherOptions, _ := requestParams["other_options"].(string)
-
-	archNumber := strings.TrimLeft(runtime.GOARCH, "abcdefghijklmnopqrstuvwxyz")
-
-	exePath := filepath.Join(baseDir(), "bin", fmt.Sprintf("SumatraPDF%s.exe", archNumber))
-
-	printerName, _ := requestParams["printer_name"].(string)
-	if printerName == "" {
-		printerName, _ = requestParams["printer_id"].(string)
-	}
-
-	printCommand = fmt.Sprintf("\"%s\"", exePath)
-	if printerName != "" {
-		printCommand += fmt.Sprintf(" -print-to \"%s\"", printerName)
-	} else {
-		printCommand += " -print-to-default"
-	}
-	printCommand += fmt.Sprintf(" -print-settings \"%s\"", strings.Join(printSettings, ","))
-	printCommand += fmt.Sprintf(" -silent -exit-when-done %s", otherOptions)
-	printCommand += fmt.Sprintf(" \"%s\"", filePath)
-
-	return printCommand
 }
 
 func sendCallback(url string, payload map[string]interface{}) {

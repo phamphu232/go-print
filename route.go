@@ -32,8 +32,6 @@ func setupRoutes() *http.ServeMux {
 	mux.HandleFunc("/pc-info", getPCInfo)
 	mux.HandleFunc("/printer-info", getPrinterInfo)
 	mux.HandleFunc("/print", postOnly(Print))
-	mux.HandleFunc("/test-print/", basicAuth(testPrintPage))
-	mux.HandleFunc("/test-print/sample.pdf", testPrintSample)
 
 	return mux
 }

@@ -1,6 +1,6 @@
-# GoPrint – Hướng dẫn cài đặt và sử dụng
+# go-print – Hướng dẫn cài đặt và sử dụng
 
-GoPrint là một print server chạy cục bộ trên máy tính. Ứng dụng web (hoặc bất kỳ client HTTP nào) gửi một request chứa URL của file, GoPrint sẽ tải file về và gửi tới máy in của hệ điều hành.
+go-print là một print server chạy cục bộ trên máy tính. Ứng dụng web (hoặc bất kỳ client HTTP nào) gửi một request chứa URL của file, go-print sẽ tải file về và gửi tới máy in của hệ điều hành.
 
 - Chạy như **service** của hệ điều hành (tự khởi động cùng máy) và có **icon trên khay hệ thống (tray)** để điều khiển.
 - Mặc định lắng nghe tại `http://127.0.0.1:9101`.
@@ -33,7 +33,7 @@ rsrc -manifest main.manifest -o main.syso
 ./build.sh
 ```
 
-- Kết quả nằm ở `build/<goos>-<goarch>/GoPrint` (Windows: `GoPrint.exe`).
+- Kết quả nằm ở `build/<goos>-<goarch>/go-print` (Windows: `go-print.exe`).
 - Mặc định `build.sh` chỉ build `darwin/arm64`. Sửa mảng `PLATFORMS` ở đầu file để build nền tảng khác, ví dụ `("windows/amd64" "linux/amd64")`.
 - Kiểm tra tương thích Go 1.20: `GOTOOLCHAIN=go1.20.14 go build`.
 
@@ -42,7 +42,7 @@ rsrc -manifest main.manifest -o main.syso
 Mọi dữ liệu được lưu **cạnh file thực thi**, không phụ thuộc thư mục hiện hành. Một bản triển khai trên Windows trông như sau:
 
 ```
-GoPrint.exe
+go-print.exe
 bin/            <- SumatraPDF, Ghostscript (chỉ cần trên Windows)
 setting.json    <- tự tạo ở lần chạy đầu
 logs/
@@ -54,11 +54,11 @@ Hãy đặt thư mục này ở nơi cố định, **không di chuyển sau khi 
 
 ### 1.4. Chạy lần đầu
 
-Mở `GoPrint` (nhấp đúp hoặc chạy từ terminal). Ứng dụng sẽ:
+Mở `go-print` (nhấp đúp hoặc chạy từ terminal). Ứng dụng sẽ:
 
 1. Tạo `setting.json` với giá trị mặc định nếu chưa có.
 2. Hiện icon trên tray (chỉ cho phép một tray tại một thời điểm).
-3. Nếu `run_at_startup` bật, tự cài và khởi động service. Hệ điều hành sẽ hỏi quyền quản trị (UAC trên Windows, hộp thoại mật khẩu trên macOS, `pkexec` trên Linux).
+3. Nếu `run_as_service` bật, tự cài và khởi động service. Hệ điều hành sẽ hỏi quyền quản trị (UAC trên Windows, hộp thoại mật khẩu trên macOS, `pkexec` trên Linux).
 
 Kiểm tra server đã chạy:
 
@@ -72,10 +72,10 @@ curl http://127.0.0.1:9101/ping
 Chạy với quyền quản trị/root:
 
 ```bash
-GoPrint install     # cài service
-GoPrint start       # khởi động
-GoPrint stop        # dừng
-GoPrint uninstall   # gỡ service
+go-print install     # cài service
+go-print start       # khởi động
+go-print stop        # dừng
+go-print uninstall   # gỡ service
 ```
 
 Thông thường chỉ cần dùng menu tray, không cần các lệnh này.
@@ -94,7 +94,7 @@ Mở `http://127.0.0.1:9101/setting/` trên trình duyệt (hoặc truy cập `/
 |---|---|---|
 | `host` | `127.0.0.1` | Địa chỉ bind: `127.0.0.1`, `localhost` hoặc `0.0.0.0` |
 | `port` | `9101` | Cổng lắng nghe (1–65535) |
-| `run_at_startup` | `true` | Tự cài/chạy service cùng hệ điều hành |
+| `run_as_service` | `true` | Tự cài/chạy service cùng hệ điều hành |
 | `auto_update` | `true` | Dự phòng, tính năng tự cập nhật **chưa được cài đặt** |
 | `log_retention_days` | `30` | Số ngày giữ log và file tải về; `0` = giữ vĩnh viễn |
 | `print_processor` | Windows: `ghostscript`; khác: `cups` | Windows: `ghostscript` hoặc `sumatra-pdf`. macOS/Linux: `cups` |
@@ -183,7 +183,7 @@ Trên Windows có thể chọn bộ xử lý cho từng request bằng `print_pr
 
 #### Callback
 
-Nếu có `callback_url`, GoPrint POST JSON gồm toàn bộ tham số gốc cộng thêm:
+Nếu có `callback_url`, go-print POST JSON gồm toàn bộ tham số gốc cộng thêm:
 
 - `status`: `1` thành công, `0` thất bại
 - `message`: nội dung kết quả hoặc lỗi
@@ -200,7 +200,7 @@ Nếu có `callback_url`, GoPrint POST JSON gồm toàn bộ tham số gốc c�
 
 ## 4. Menu tray
 
-Icon tray cho phép bật/tắt service và đồng bộ với `run_at_startup`. Trạng thái service được kiểm tra qua `/ping`. Mọi thao tác điều khiển service đều cần nâng quyền (UAC / mật khẩu / `pkexec`).
+Icon tray cho phép bật/tắt service và đồng bộ với `run_as_service`. Trạng thái service được kiểm tra qua `/ping`. Mọi thao tác điều khiển service đều cần nâng quyền (UAC / mật khẩu / `pkexec`).
 
 ---
 
@@ -208,7 +208,7 @@ Icon tray cho phép bật/tắt service và đồng bộ với `run_at_startup`.
 
 | Triệu chứng | Cách xử lý |
 |---|---|
-| `/ping` không trả lời | Service chưa chạy: bật từ tray hoặc `GoPrint start`. Xem `logs/` |
+| `/ping` không trả lời | Service chưa chạy: bật từ tray hoặc `go-print start`. Xem `logs/` |
 | Cổng bị chiếm | Server tự quay về cổng trong cài đặt đã lưu; đổi `port` rồi khởi động lại service |
 | `405 Method Not Allowed` | `/print` và `/setting/update` chỉ nhận POST |
 | `Failed to download file` | Kiểm tra URL, kết nối mạng, kích thước < 200 MiB |

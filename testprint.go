@@ -181,7 +181,8 @@ $("f").onsubmit = function (ev) {
 
 	Promise.resolve(U("/test-print/sample.pdf")).then(function (url) {
 
-		var body = { file_url: url, delete_after_print: $("delete_after_print").checked };
+		// overwrite: delete the previous sample.pdf first instead of saving sample(1).pdf.
+		var body = { file_url: url, overwrite: true, delete_after_print: $("delete_after_print").checked };
 		["print_processor", "page_list", "orientation", "duplex", "paper_size", "other_options", "other_settings"].forEach(function (k) {
 			var v = $(k).value.trim();
 			if (v && !(k === "print_processor" && OS !== "windows")) body[k] = v;

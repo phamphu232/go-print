@@ -21,31 +21,23 @@ func (w *statusWriter) WriteHeader(status int) {
 // logRequestMiddleware intercepts HTTP requests to log them
 func logRequestMiddleware(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path == "/ping" || r.URL.Path == "/favicon.ico" || r.URL.Path == "/control/status" {
+		if r.URL.Path == "/ping" || r.URL.Path == "/favicon.ico" {
 			next.ServeHTTP(w, r)
 			return
 		}
-
-		log.Printf("--> Incoming Request: %s %s %s", r.RemoteAddr, r.Method, r.URL.RequestURI())
 
 		start := time.Now()
 		sw := &statusWriter{ResponseWriter: w, status: http.StatusOK}
 
 		next.ServeHTTP(sw, r)
 
-		log.Printf("<-- Completed: %s %s %d %v", r.Method, r.URL.RequestURI(), sw.status, time.Since(start))
+		log.Printf("%s %s %s %d %v", r.RemoteAddr, r.Method, r.URL.RequestURI(), sw.status, time.Since(start))
 	})
 }
 
 // corsMiddleware adds CORS headers to responses
 func corsMiddleware(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		// /control/ is for the local tray only: never let a web page call it.
-		if strings.HasPrefix(r.URL.Path, "/control/") {
-			next.ServeHTTP(w, r)
-			return
-		}
-
 		allowed := strings.TrimSpace(getSetting().AllowedOrigins)
 		origin := r.Header.Get("Origin")
 		if allowed == "" || allowed == "*" {
@@ -91,7 +83,7 @@ func basicAuth(next http.HandlerFunc) http.HandlerFunc {
 		passOK := subtle.ConstantTimeCompare([]byte(pass), []byte(cfg.BasicAuthPass)) == 1
 
 		if !ok || !userOK || !passOK {
-			w.Header().Set("WWW-Authenticate", `Basic realm="GoPrint", charset="UTF-8"`)
+			w.Header().Set("WWW-Authenticate", `Basic realm="go-print", charset="UTF-8"`)
 			http.Error(w, "Unauthorized", http.StatusUnauthorized)
 			return
 		}

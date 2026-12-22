@@ -68,7 +68,7 @@ func Print(w http.ResponseWriter, r *http.Request) {
 
 	saveFilePath := ""
 	if fileURL, ok := requestParams["file_url"].(string); ok && fileURL != "" {
-		saveFilePath, err = downloadFile(fileURL, filepath.Join(baseDir(), "downloads"))
+		saveFilePath, err = downloadFile(fileURL, filepath.Join(baseDir(), "downloads"), paramBool(requestParams["overwrite"]))
 		if err != nil {
 			message = fmt.Sprintf("⚠️ Failed to download file: %s, %v", fileURL, err)
 			log.Printf("%s", message)
@@ -200,7 +200,11 @@ func authorized(r *http.Request, params map[string]interface{}) bool {
 	return subtle.ConstantTimeCompare([]byte(got), []byte(want)) == 1
 }
 
-func downloadFile(rawURL string, saveDir string) (string, error) {
+// downloadFile saves rawURL under saveDir/<yyyy>/<mm>/<dd>/. With overwrite,
+// an existing file of the same name is deleted first so the name is reused;
+// otherwise (or if it cannot be deleted, e.g. still locked on Windows) a free
+// name like "file(1).pdf" is picked.
+func downloadFile(rawURL string, saveDir string, overwrite bool) (string, error) {
 	client := &http.Client{Timeout: 180 * time.Second}
 	resp, err := client.Get(rawURL)
 	if err != nil {
@@ -224,6 +228,13 @@ func downloadFile(rawURL string, saveDir string) (string, error) {
 	fileName := fileNameFromURL(rawURL)
 	ext := filepath.Ext(fileName)
 	baseName := strings.TrimSuffix(fileName, ext)
+
+	if overwrite {
+		oldPath := filepath.Join(dayDir, fileName)
+		if err := os.Remove(oldPath); err != nil && !os.IsNotExist(err) {
+			log.Printf("Failed to delete old file before download: %s, %v", oldPath, err)
+		}
+	}
 
 	// O_EXCL makes "check then create" atomic, so concurrent downloads of the
 	// same name cannot overwrite each other.

@@ -19,7 +19,7 @@ import (
 type Setting struct {
 	Host             string `json:"host"`
 	Port             int    `json:"port"`
-	RunAtStartup     bool   `json:"run_at_startup"`
+	RunAsService     bool   `json:"run_as_service"`
 	AutoUpdate       bool   `json:"auto_update"`
 	LogRetentionDays int    `json:"log_retention_days"`
 	PrintProcessor   string `json:"print_processor"`
@@ -60,7 +60,7 @@ func defaultSetting() Setting {
 	return Setting{
 		Host:             "127.0.0.1",
 		Port:             9101,
-		RunAtStartup:     true,
+		RunAsService:     true,
 		AutoUpdate:       true,
 		LogRetentionDays: 30,
 		PrintProcessor:   defaultPrintProcessor(),
@@ -256,6 +256,12 @@ func editSetting(w http.ResponseWriter, r *http.Request) {
 				input[type="text"] {
 					width: 200px;
 				}
+				textarea {
+					width: 260px;
+					padding: 5px;
+					font-family: monospace;
+					resize: vertical;
+				}
 				button {
 					padding: 8px 16px;
 					background-color: #007bff;
@@ -289,8 +295,8 @@ func editSetting(w http.ResponseWriter, r *http.Request) {
 							<td><select name="print_processor">%s</select></td>
 						</tr>
 						<tr>
-							<td>Run on startup:</td>
-							<td><input type="checkbox" name="run_at_startup" %s></td>
+							<td>Run as service:</td>
+							<td><input type="checkbox" name="run_as_service" %s></td>
 						</tr>
 						<!--
 						<tr>
@@ -304,7 +310,7 @@ func editSetting(w http.ResponseWriter, r *http.Request) {
 						</tr>
 						<tr>
 							<td>Allowed origins:</td>
-							<td><input type="text" name="allowed_origins" placeholder="* (any)" value="%s" title="Comma-separated CORS origins, e.g. https://erp.example.com,https://app.example.com. Empty or * = any"></td>
+							<td><textarea name="allowed_origins" rows="4" placeholder="* (any)&#10;https://erp.example.com&#10;https://app.example.com" title="One CORS origin per line. Empty or * = any">%s</textarea></td>
 						</tr>
 						<tr>
 							<td></td>
@@ -323,10 +329,10 @@ func editSetting(w http.ResponseWriter, r *http.Request) {
 		cfg.Host,
 		cfg.Port,
 		processorOptions,
-		checked(cfg.RunAtStartup),
+		checked(cfg.RunAsService),
 		checked(cfg.AutoUpdate),
 		cfg.LogRetentionDays,
-		html.EscapeString(cfg.AllowedOrigins),
+		html.EscapeString(strings.ReplaceAll(cfg.AllowedOrigins, ",", "\n")),
 		func() string {
 			if status == "1" && ref != "" && (strings.Contains(ref, "localhost") || strings.Contains(ref, "127.0.0.1") || strings.Contains(ref, "0.0.0.0")) {
 				return fmt.Sprintf(`<span style="color:green;">%s</span>`, "Saved successfully.")
@@ -354,15 +360,17 @@ func updateSetting(w http.ResponseWriter, r *http.Request) {
 	var newPort int
 	fmt.Sscan(r.FormValue("port"), &newPort)
 
-	// RunAtStartup only takes effect at the next service start: it decides
-	// whether printing starts enabled. The current state is left as is.
+	// Note: RunAsService is applied by the tray (which can elevate and has a
+	// UI session). The service must not reinstall itself from inside a
+	// request, because that would kill this very process mid-response.
 	modifySetting(func(s *Setting) {
-		s.RunAtStartup = r.FormValue("run_at_startup") == "on"
+		s.RunAsService = r.FormValue("run_as_service") == "on"
 		s.AutoUpdate = r.FormValue("auto_update") == "on"
 		if days, err := strconv.Atoi(r.FormValue("log_retention_days")); err == nil {
 			s.LogRetentionDays = days
 		}
 		s.PrintProcessor = r.FormValue("print_processor")
+		s.AllowedOrigins = normalizeOrigins(r.FormValue("allowed_origins"))
 	})
 
 	if newPort < 1 || newPort > 65535 {
@@ -393,4 +401,19 @@ func selected(v string, value string) string {
 		return "selected"
 	}
 	return ""
+}
+
+// normalizeOrigins accepts origins separated by newlines (the settings
+// textarea) or commas, trims each, drops empty entries and trailing slashes
+// (browsers send Origin without one), and stores them comma-separated, so
+// "a.com/\n b.com" becomes "a.com,b.com".
+func normalizeOrigins(v string) string {
+	var out []string
+	for _, o := range strings.FieldsFunc(v, func(r rune) bool { return r == ',' || r == '\n' || r == '\r' }) {
+		o = strings.TrimRight(strings.TrimSpace(o), "/")
+		if o != "" {
+			out = append(out, o)
+		}
+	}
+	return strings.Join(out, ",")
 }

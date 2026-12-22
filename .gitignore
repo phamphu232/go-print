@@ -38,4 +38,3 @@ tmp/
 
 !bin/*
 *.syso
-.control-token

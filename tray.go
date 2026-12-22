@@ -3,6 +3,7 @@ package main
 import (
 	_ "embed"
 	"fmt"
+	"net/http"
 	"net/url"
 	"os"
 	"os/exec"
@@ -45,23 +46,22 @@ var (
 	menuSetting *systray.MenuItem
 )
 
-// lastState is -1 until the first update, so the first one always applies.
-var lastState atomic.Int32
+var serviceStatus atomic.Bool
 
-func init() { lastState.Store(-1) }
+var pingClient = &http.Client{Timeout: 2 * time.Second}
 
 func updateTrayStatus(force bool) {
-	state := getServiceState()
+	isRunning := isServiceRunning()
 
-	if !force && int32(state) == lastState.Load() {
+	if !force && isRunning == serviceStatus.Load() {
 		return
 	}
 
-	lastState.Store(int32(state))
+	serviceStatus.Store(isRunning)
 	cfg := getSetting()
 
-	switch state {
-	case stateEnabled:
+	switch isRunning {
+	case true:
 		systray.SetIcon(runningIcon)
 		systray.SetTooltip("Go Print: Running")
 		menuStatus.SetTitle(fmt.Sprintf("Listen: %s:%d", cfg.Host, cfg.Port))
@@ -71,26 +71,27 @@ func updateTrayStatus(force bool) {
 		menuRestart.Show()
 		menuSetting.Show()
 
-	case stateDisabled:
+	case false:
 		systray.SetIcon(stoppedIcon)
 		systray.SetTooltip("Go Print: Stopped")
 		menuStatus.SetTitle("Go Print: Stopped")
 
 		menuStart.Show()
 		menuStop.Hide()
-		menuRestart.Show()
-		menuSetting.Show()
-
-	default:
-		systray.SetIcon(stoppedIcon)
-		systray.SetTooltip("Go Print: Service not running")
-		menuStatus.SetTitle("Service not running")
-
-		menuStart.Show()
-		menuStop.Hide()
 		menuRestart.Hide()
 		menuSetting.Hide()
 	}
+}
+
+func isServiceRunning() bool {
+	cfg := getSetting()
+	resp, err := pingClient.Get(fmt.Sprintf("http://%s:%d/ping", cfg.Host, cfg.Port))
+	if err != nil {
+		return false
+	}
+	defer resp.Body.Close()
+
+	return resp.StatusCode == http.StatusOK
 }
 
 func onReady() {
@@ -100,11 +101,11 @@ func onReady() {
 	menuStatus = systray.AddMenuItem("Go Print: Stopped", "Server status")
 	systray.AddSeparator()
 
+	menuSetting = systray.AddMenuItem("Setting", "Open Setting")
 	menuStart = systray.AddMenuItem("Start", "Start server")
 	menuRestart = systray.AddMenuItem("Restart", "Restart server")
 	menuStop = systray.AddMenuItem("Stop", "Stop server")
 	menuLog := systray.AddMenuItem("Log", "View logs")
-	menuSetting = systray.AddMenuItem("Setting", "Open Setting")
 
 	systray.AddSeparator()
 	mExit := systray.AddMenuItem("Exit", "Exit")
@@ -116,9 +117,19 @@ func onReady() {
 			time.Sleep(2 * time.Second)
 
 			// The service process owns setting.json; pick up its changes
-			// (e.g. a new port) so the tray keeps calling the right address.
+			// (e.g. a new port) so the tray keeps pinging the right address.
 			old, cur, changed := reloadSetting()
-			force := changed && (old.Host != cur.Host || old.Port != cur.Port)
+			force := false
+			if changed {
+				force = old.Host != cur.Host || old.Port != cur.Port
+				if old.RunAsService != cur.RunAsService {
+					if cur.RunAsService {
+						controlService("autostart")
+					} else {
+						controlService("uninstall")
+					}
+				}
+			}
 
 			updateTrayStatus(force)
 		}
@@ -133,28 +144,26 @@ func onReady() {
 			case <-menuLog.ClickedCh:
 				openTodayLog()
 
-			// Start/Stop/Restart talk to the running service over /control/
-			// and need no admin rights; only Start on a missing service
-			// falls back to an elevated install (see startPrinting).
 			case <-menuStart.ClickedCh:
-				startPrinting()
-				updateTrayStatus(true)
+				if !isServiceRunning() {
+					controlService("run")
+				}
 
 			case <-menuStop.ClickedCh:
-				stopPrinting()
-				updateTrayStatus(true)
+				if isServiceRunning() {
+					controlService("stop")
+				}
 
 			case <-menuRestart.ClickedCh:
-				restartPrinting()
-				time.Sleep(time.Second)
-				updateTrayStatus(true)
+				controlService("restart")
 
 			case <-menuSetting.ClickedCh:
 				openBrowser(settingURL())
 
 			case <-mExit.ClickedCh:
-				// Quitting the tray leaves the service and its state alone,
-				// like closing a VPN client UI does not disconnect.
+				if isServiceRunning() {
+					controlService("stop")
+				}
 				systray.Quit()
 				os.Exit(0)
 			}

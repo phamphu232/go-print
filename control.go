@@ -20,7 +20,7 @@ import (
 // without an elevation prompt: the privileged work stays in the service.
 
 // printingEnabled is the runtime on/off state. It is not persisted: on service
-// start it follows Setting.RunAtStartup.
+// start it follows Setting.RunAsService.
 var printingEnabled atomic.Bool
 
 const controlTokenHeader = "X-Control-Token"
@@ -205,7 +205,7 @@ func sendControl(action string) error {
 
 // startPrinting enables printing. Only when the service does not answer at
 // all is it (re)installed and started, with an admin prompt; it then comes up
-// enabled or disabled per RunAtStartup, so enable it explicitly afterwards.
+// enabled or disabled per RunAsService, so enable it explicitly afterwards.
 func startPrinting() {
 	if getServiceState() == stateDown {
 		controlService("run")

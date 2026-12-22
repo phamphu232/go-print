@@ -16,9 +16,11 @@ func runAsAdmin(exePath string, args string) error {
 	switch args {
 	// Each step is allowed to fail (already installed / already stopped / not
 	// installed), so steps are separated with ";" rather than "&&".
-	// "run" (re)installs and starts the service: the only elevated action
-	// the tray still needs, used when the service is missing.
 	case "run":
+		cmd = fmt.Sprintf("%q stop; %q uninstall; %q install; %q start", exePath, exePath, exePath, exePath)
+	case "restart":
+		cmd = fmt.Sprintf("%q stop; %q uninstall; %q install; %q start", exePath, exePath, exePath, exePath)
+	case "autostart":
 		cmd = fmt.Sprintf("%q stop; %q uninstall; %q install; %q start", exePath, exePath, exePath, exePath)
 	default:
 		cmd = fmt.Sprintf("%q %s", exePath, args)

@@ -1,0 +1,5 @@
+*
+!.gitignore
+!go-print-windows-amd64.zip
+!go-print-linux-amd64.zip
+!go-print-macos-arm64.zip

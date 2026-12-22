@@ -44,6 +44,12 @@ func main() {
 		}
 		defer fileLock.Unlock()
 
+		go func() {
+			if err := enableTrayAutostart(exePath); err != nil {
+				log.Printf("Enable tray autostart failed: %v", err)
+			}
+		}()
+
 		// Do this off the main thread: the admin prompt and the ping block, and
 		// on macOS the app must reach its event loop (systray.Run) promptly or
 		// it is reported as "not responding".

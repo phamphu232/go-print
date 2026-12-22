@@ -168,7 +168,7 @@ await fetch('http://127.0.0.1:9101/print', {
 | `orientation` | Hướng giấy: `portrait` / `landscape` |
 | `delete_after_print` | `true` để xóa file sau khi in (kể cả khi in lỗi) |
 | `callback_url` | URL nhận kết quả (POST JSON) sau khi in |
-| `print_command` | Ghi đè hoàn toàn: lệnh tùy ý, file được nối vào cuối |
+| `print_command` | Ghi đè hoàn toàn: lệnh tùy ý, file được nối vào cuối. Yêu cầu HTTP Basic auth (user/password của trang Setting) |
 | `other_options` | Tùy chọn thô thêm vào lệnh |
 
 #### Tham số theo bộ xử lý in

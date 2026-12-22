@@ -3,7 +3,6 @@ package main
 import (
 	"bytes"
 	"context"
-	"crypto/subtle"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -43,19 +42,6 @@ func Print(w http.ResponseWriter, r *http.Request) {
 		}
 	}()
 
-	// Running a caller-supplied command requires the shared secret.
-	pCmd, _ := requestParams["print_command"].(string)
-	if pCmd != "" && !authorized(r, requestParams) {
-		status = 0
-		message = "Unauthorized: print_command requires a valid auth token"
-		log.Printf("%s (from %s)", message, r.RemoteAddr)
-		w.WriteHeader(http.StatusUnauthorized)
-		fmt.Fprintln(w, message)
-		return
-	}
-	// Keep the secret out of logs and callbacks.
-	delete(requestParams, "auth_token")
-
 	jsonRequestParams, err := json.Marshal(requestParams)
 	if err != nil {
 		message = fmt.Sprintf("Failed to marshal params: %v", err)
@@ -65,6 +51,17 @@ func Print(w http.ResponseWriter, r *http.Request) {
 	}
 
 	log.Printf("Print request: %s", string(jsonRequestParams))
+
+	// Running a caller-supplied command requires the Basic auth login.
+	pCmd, _ := requestParams["print_command"].(string)
+	if pCmd != "" && !validBasicAuth(r) {
+		status = 0
+		message = "Unauthorized: print_command requires Basic auth"
+		log.Printf("%s (from %s)", message, r.RemoteAddr)
+		w.WriteHeader(http.StatusUnauthorized)
+		fmt.Fprintln(w, message)
+		return
+	}
 
 	saveFilePath := ""
 	if fileURL, ok := requestParams["file_url"].(string); ok && fileURL != "" {
@@ -179,25 +176,6 @@ func fileNameFromURL(rawURL string) string {
 	}
 
 	return name
-}
-
-// authorized checks the shared secret from the Authorization (Bearer),
-// X-Auth-Token header or the auth_token param, in constant time.
-func authorized(r *http.Request, params map[string]interface{}) bool {
-	want := getSetting().AuthToken
-	if want == "" {
-		return false
-	}
-
-	got := strings.TrimSpace(strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer "))
-	if got == "" {
-		got = r.Header.Get("X-Auth-Token")
-	}
-	if got == "" {
-		got, _ = params["auth_token"].(string)
-	}
-
-	return subtle.ConstantTimeCompare([]byte(got), []byte(want)) == 1
 }
 
 // downloadFile saves rawURL under saveDir/<yyyy>/<mm>/<dd>/. With overwrite,
@@ -450,6 +428,8 @@ func sendCallback(url string, payload map[string]interface{}) {
 	}
 
 	go func() {
+		defer logPanic("callback")
+
 		client := &http.Client{Timeout: 5 * time.Second}
 		resp, err := client.Post(url, "application/json", bytes.NewBuffer(jsonData))
 		if err != nil {

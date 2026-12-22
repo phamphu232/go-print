@@ -1,8 +1,6 @@
 package main
 
 import (
-	"crypto/rand"
-	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"html"
@@ -23,21 +21,12 @@ type Setting struct {
 	AutoUpdate       bool   `json:"auto_update"`
 	LogRetentionDays int    `json:"log_retention_days"`
 	PrintProcessor   string `json:"print_processor"`
-	// Basic auth for the /setting/ pages (the tray opens them with these preset).
+	// Basic auth for the /setting/ pages (the tray opens them with these preset)
+	// and for /print when the request carries print_command.
 	BasicAuthUser string `json:"basic_auth_user"`
 	BasicAuthPass string `json:"basic_auth_pass"`
-	// AuthToken is required by /print when the request carries print_command.
-	AuthToken string `json:"auth_token"`
 	// AllowedOrigins is a comma-separated CORS origin list; empty or "*" = any.
 	AllowedOrigins string `json:"allowed_origins"`
-}
-
-func generateToken() string {
-	b := make([]byte, 24)
-	if _, err := rand.Read(b); err != nil {
-		return ""
-	}
-	return hex.EncodeToString(b)
 }
 
 var (
@@ -141,14 +130,6 @@ func loadSetting() {
 		// Do not crash (and crash-loop the service) on a broken file:
 		// run with defaults and leave the file untouched for inspection.
 		log.Printf("Failed to read setting file, using defaults: %v", err)
-	}
-
-	// First run / upgrade: create the secret that protects print_command.
-	if s.AuthToken == "" {
-		s.AuthToken = generateToken()
-		if werr := writeSettingFile(s); werr != nil {
-			log.Printf("Failed to save generated auth token: %v", werr)
-		}
 	}
 
 	settingMu.Lock()
@@ -316,12 +297,21 @@ func editSetting(w http.ResponseWriter, r *http.Request) {
 							<td></td>
 							<td>
 								<button type="submit">Save</button>
-								<a href="/test-print/" style="margin-left:8px;">Test print</a>
 								%s
 							</td>
 						</tr>
 					</table>
 				</form>
+			</fieldset>
+			<br>
+			<fieldset>
+				<legend>API list</legend>
+				<table cellpadding="5" cellspacing="0" border="1" style="border-collapse:collapse;">
+					<tr><th align="left">Method</th><th align="left">Endpoint</th><th align="left">Description</th></tr>
+					<tr><td>GET</td><td><a href="/pc-info">/pc-info</a></td><td>PC information</td></tr>
+					<tr><td>GET</td><td><a href="/printer-info">/printer-info</a></td><td>List of printers</td></tr>
+					<tr><td>GET</td><td><a href="/test-print/">/test-print/</a></td><td>Test print page (basic auth)</td></tr>
+				</table>
 			</fieldset>
 		</body>
 		</html>

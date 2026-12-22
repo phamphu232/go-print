@@ -4,6 +4,7 @@ import (
 	"crypto/subtle"
 	"log"
 	"net/http"
+	"runtime/debug"
 	"strings"
 	"time"
 )
@@ -16,6 +17,28 @@ type statusWriter struct {
 func (w *statusWriter) WriteHeader(status int) {
 	w.status = status
 	w.ResponseWriter.WriteHeader(status)
+}
+
+// recoverMiddleware turns a panic in a handler into a logged 500 response.
+// net/http alone would keep the process alive but drop the connection, leaving
+// the client without an answer.
+func recoverMiddleware(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		defer func() {
+			err := recover()
+			if err == nil {
+				return
+			}
+			// The standard way to abort a response on purpose.
+			if err == http.ErrAbortHandler {
+				panic(err)
+			}
+			log.Printf("Panic on %s %s: %v\n%s", r.Method, r.URL.Path, err, debug.Stack())
+			http.Error(w, "Internal Server Error", http.StatusInternalServerError)
+		}()
+
+		next.ServeHTTP(w, r)
+	})
 }
 
 // logRequestMiddleware intercepts HTTP requests to log them
@@ -58,7 +81,7 @@ func corsMiddleware(next http.Handler) http.Handler {
 			w.Header().Set("Access-Control-Allow-Headers", reqHeaders)
 			w.Header().Add("Vary", "Access-Control-Request-Headers")
 		} else {
-			w.Header().Set("Access-Control-Allow-Headers", "Authorization, Content-Type, X-Auth-Token, X-Requested-With")
+			w.Header().Set("Access-Control-Allow-Headers", "Authorization, Content-Type, X-Requested-With")
 		}
 		w.Header().Set("Access-Control-Allow-Methods", "GET, POST, PUT, DELETE, OPTIONS, HEAD")
 		w.Header().Set("Access-Control-Allow-Private-Network", "true")
@@ -73,16 +96,22 @@ func corsMiddleware(next http.Handler) http.Handler {
 	})
 }
 
+// validBasicAuth reports whether r carries the Basic auth login from the
+// settings, comparing in constant time.
+func validBasicAuth(r *http.Request) bool {
+	cfg := getSetting()
+	user, pass, ok := r.BasicAuth()
+
+	userOK := subtle.ConstantTimeCompare([]byte(user), []byte(cfg.BasicAuthUser)) == 1
+	passOK := subtle.ConstantTimeCompare([]byte(pass), []byte(cfg.BasicAuthPass)) == 1
+
+	return ok && userOK && passOK
+}
+
 // basicAuth protects the settings pages with HTTP Basic auth.
 func basicAuth(next http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		cfg := getSetting()
-		user, pass, ok := r.BasicAuth()
-
-		userOK := subtle.ConstantTimeCompare([]byte(user), []byte(cfg.BasicAuthUser)) == 1
-		passOK := subtle.ConstantTimeCompare([]byte(pass), []byte(cfg.BasicAuthPass)) == 1
-
-		if !ok || !userOK || !passOK {
+		if !validBasicAuth(r) {
 			w.Header().Set("WWW-Authenticate", `Basic realm="go-print", charset="UTF-8"`)
 			http.Error(w, "Unauthorized", http.StatusUnauthorized)
 			return

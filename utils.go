@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"runtime/debug"
 	"strconv"
 	"strings"
 	"time"
@@ -80,6 +81,14 @@ func requestParam(r *http.Request) map[string]interface{} {
 	return requestParams
 }
 
+// logPanic must be deferred at the top of a background goroutine: a panic
+// there is outside any request and would otherwise kill the whole process.
+func logPanic(where string) {
+	if err := recover(); err != nil {
+		log.Printf("Panic in %s: %v\n%s", where, err, debug.Stack())
+	}
+}
+
 func makeDownloadDir() {
 	err := os.MkdirAll(filepath.Join(baseDir(), "downloads"), 0755)
 	if err != nil {
@@ -90,11 +99,16 @@ func makeDownloadDir() {
 func startCleanupWorker() {
 	go func() {
 		for {
-			// 0 (or less) means "keep forever"; never treat it as "delete everything".
-			if days := getSetting().LogRetentionDays; days > 0 {
-				cleanOldFiles(filepath.Join(baseDir(), "logs"), days)
-				cleanOldFiles(filepath.Join(baseDir(), "downloads"), days)
-			}
+			// Recover per run, so one failure does not end the worker.
+			func() {
+				defer logPanic("cleanup worker")
+
+				// 0 (or less) means "keep forever"; never treat it as "delete everything".
+				if days := getSetting().LogRetentionDays; days > 0 {
+					cleanOldFiles(filepath.Join(baseDir(), "logs"), days)
+					cleanOldFiles(filepath.Join(baseDir(), "downloads"), days)
+				}
+			}()
 
 			time.Sleep(24 * time.Hour)
 		}

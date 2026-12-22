@@ -8,7 +8,10 @@ import (
 	"github.com/kardianos/service"
 )
 
-const serviceArg = "--service"
+const (
+	serviceName = "go-print"
+	serviceArg  = "--service"
+)
 
 type program struct{}
 
@@ -16,8 +19,8 @@ func initService() service.Service {
 	exePath, _ := os.Executable()
 
 	svcConfig := &service.Config{
-		Name:        "go-print",
-		DisplayName: "go-print",
+		Name:        serviceName,
+		DisplayName: serviceName,
 		Description: "Go Print Service",
 
 		WorkingDirectory: filepath.Dir(exePath),

@@ -16,6 +16,7 @@ import (
 	"path"
 	"path/filepath"
 	"runtime"
+	"strconv"
 	"strings"
 	"time"
 	"unicode"
@@ -33,12 +34,6 @@ const (
 	maxDownloadSize = 200 << 20 // 200 MiB
 	maxRequestBody  = 1 << 20
 )
-
-type printOptions struct {
-	KeepPageSize bool   `json:"keep_page_size"`
-	Orientation  string `json:"orientation"`
-	Noscale      bool   `json:"noscale"`
-}
 
 // printRequest is the body of /print. It never carries a command: go-print
 // builds it from the fields below.
@@ -74,14 +69,18 @@ var (
 // buildPrintCommand returns the program and arguments that print file.
 func buildPrintCommand(goos, goarch string, req printRequest, file string) (string, []string, error) {
 	windows := goos == "windows"
+	if err := req.PrintOptions.check(); err != nil {
+		return "", nil, err
+	}
 
 	switch {
 	case req.PrintEngine == engineCUPS && !windows:
-		args := []string{"-d", req.PrinterID}
 		// CUPS rotates by itself according to the page size of the PDF.
-		if req.PrintOptions.Noscale {
-			args = append(args, "-o", "print-scaling=none")
+		options, err := req.PrintOptions.cupsArgs()
+		if err != nil {
+			return "", nil, err
 		}
+		args := append([]string{"-d", req.PrinterID}, options...)
 		return "lp", append(args, "--", file), nil
 
 	case req.PrintEngine == engineSumatra && windows:
@@ -89,9 +88,13 @@ func buildPrintCommand(goos, goarch string, req printRequest, file string) (stri
 		if goarch == "386" {
 			exe = "SumatraPDF32.exe"
 		}
+		settings, err := req.PrintOptions.sumatraSettings()
+		if err != nil {
+			return "", nil, err
+		}
 		args := []string{"-print-to", req.PrinterID, "-silent"}
-		if req.PrintOptions.Noscale {
-			args = append(args, "-print-settings", "noscale")
+		if settings != "" {
+			args = append(args, "-print-settings", settings)
 		}
 		return filepath.Join(baseDir(), "bin", exe), append(args, file), nil
 
@@ -100,11 +103,16 @@ func buildPrintCommand(goos, goarch string, req printRequest, file string) (stri
 		if goarch == "386" {
 			exe = "gswin32c.exe"
 		}
+		options, err := req.PrintOptions.ghostscriptArgs()
+		if err != nil {
+			return "", nil, err
+		}
 		args := []string{"-q", "-dSAFER", "-dNOPAUSE", "-dBATCH", "-dNoCancel", "-sDEVICE=mswinpr2"}
 		if req.PrintOptions.KeepPageSize {
 			args = append(args, "-dNORANGEPAGESIZE")
 		}
-		args = append(args, "-dAlignToPixels=1", "-dBitsPerPixel=1", "-r300", "-sOutputFile=%printer%"+req.PrinterID)
+		args = append(args, "-dAlignToPixels=1", "-dBitsPerPixel=1", "-r"+strconv.Itoa(req.PrintOptions.ghostscriptDPI()), "-sOutputFile=%printer%"+req.PrinterID)
+		args = append(args, options...)
 		if req.PrintOptions.Orientation == "landscape" {
 			args = append(args, "-c", "<</Orientation 3>> setpagedevice", "-f")
 		}

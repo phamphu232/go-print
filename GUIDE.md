@@ -148,20 +148,40 @@ await fetch('http://127.0.0.1:9101/print', {
 | `printer_id` | **Bắt buộc.** Tên máy in, phải có trong `/printer-info` |
 | `print_engine` | **Bắt buộc.** `1` Ghostscript (Windows), `2` SumatraPDF (Windows), `3` CUPS `lp` (Linux, macOS) |
 | `pdf_url` | **Bắt buộc.** URL http/https của file PDF (tối đa 200 MiB, timeout tải 180 giây) |
-| `print_options.noscale` | In không co giãn |
-| `print_options.keep_page_size` | Giữ khổ giấy của PDF (chỉ Ghostscript) |
-| `print_options.orientation` | `portrait` hoặc `landscape` (chỉ Ghostscript) |
+| `print_options` | Tuỳ chọn in, xem bảng bên dưới |
 | `job_id` | Tuỳ chọn, để đối chiếu log và callback |
 | `delete_after_print` | `true` để xóa file sau khi in (kể cả khi in lỗi) |
 | `overwrite` | `true` để ghi đè file trùng tên |
 | `callback_url` | URL nhận kết quả (POST JSON gồm `job_id`, `printer_id`, `print_engine`, `pdf_url`, `status`, `message`) |
+
+#### `print_options`
+
+| Option | Giá trị | CUPS | SumatraPDF | Ghostscript |
+|---|---|---|---|---|
+| `noscale` | `true` / `false` | ✓ | ✓ | bỏ qua |
+| `scale` | `shrink`, `fit` (ghi đè `noscale`) | ✓ | ✓ | 400 |
+| `page_list` | `"1-3,5"` | ✓ | ✓ | ✓ |
+| `dpi` | 72 đến 2400. Không gửi: Ghostscript 300, CUPS theo máy in | ✓ | 400 | ✓ |
+| `page_set` | `odd`, `even` | ✓ | ✓ | ✓ (không dùng cùng `page_list`) |
+| `copies` | 1 đến 100 | ✓ | ✓ | ✓ |
+| `collate` | `true` / `false` | ✓ | 400 | 400 |
+| `duplex` | `none`, `long`, `short` | ✓ | ✓ | 400 |
+| `color` | `color`, `monochrome` | ✓ | ✓ | 400 |
+| `paper` | `"A4"`, `"76mm x 130mm"`, `"auto"` | ✓ (trừ `auto`) | ✓ | 400 |
+| `tray` | tên hoặc số khay | ✓ | ✓ | 400 |
+| `center` | `true` | 400 | ✓ | 400 |
+| `disable_auto_rotation` | `true` | 400 | ✓ | 400 |
+| `keep_page_size` | `true` | bỏ qua | bỏ qua | ✓ |
+| `orientation` | `portrait`, `landscape` | bỏ qua | bỏ qua | ✓ |
+
+SumatraPDF đi kèm là bản 3.6. In một phần trang chỉ có trên giao diện của SumatraPDF, không gọi được từ dòng lệnh.
 
 Kết quả trả về là JSON `{"status": 1|0, "message": "..."}`:
 
 | HTTP | Ý nghĩa |
 |---|---|
 | 200 | Lệnh in chạy thành công (CUPS: đã vào hàng đợi) |
-| 400 | Thiếu tham số, máy in không tồn tại, `print_engine` không hợp hệ điều hành |
+| 400 | Thiếu tham số, máy in không tồn tại, `print_engine` không hợp hệ điều hành, option sai hoặc engine không hỗ trợ |
 | 403 | Origin không nằm trong `allowed_origins` |
 | 415 | `Content-Type` không phải JSON |
 | 500 | Lệnh in lỗi |

@@ -7,7 +7,6 @@ import (
 	"unicode/utf8"
 	"unsafe"
 
-	"context"
 	"fmt"
 	"os/exec"
 	"strings"
@@ -65,19 +64,6 @@ func hidePowerShellWindow(cmd *exec.Cmd) {
 		HideWindow:    true,
 		CreationFlags: 0x08000000,
 	}
-}
-
-// shellCommand builds a "cmd /C" command. The line is passed verbatim via
-// CmdLine: Go's default argument escaping (\") is not understood by cmd.exe
-// and breaks quoted paths.
-func shellCommand(ctx context.Context, line string) *exec.Cmd {
-	cmd := exec.CommandContext(ctx, "cmd")
-	cmd.SysProcAttr = &syscall.SysProcAttr{
-		HideWindow:    true,
-		CmdLine:       `cmd /S /C "` + line + `"`,
-		CreationFlags: 0x08000000,
-	}
-	return cmd
 }
 
 var (

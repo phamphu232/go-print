@@ -3,7 +3,6 @@
 package main
 
 import (
-	"context"
 	"fmt"
 	"os/exec"
 	"runtime"
@@ -54,10 +53,6 @@ func runCapture(cmd *exec.Cmd) error {
 
 func hidePowerShellWindow(cmd *exec.Cmd) {
 	// Do nothing on non-Windows systems
-}
-
-func shellCommand(ctx context.Context, line string) *exec.Cmd {
-	return exec.CommandContext(ctx, "sh", "-c", line)
 }
 
 // decodeOEM is only meaningful on Windows; elsewhere output is already UTF-8.

@@ -124,81 +124,55 @@ curl http://127.0.0.1:9101/pc-info
 curl http://127.0.0.1:9101/printer-info
 ```
 
-Server dùng đúng tên máy in trả về ở đây khi tạo `print_command`.
+Dùng đúng tên máy in trả về ở đây làm `printer_id`.
 
 ### 3.2. In file
 
-`/print` nhận tham số từ query string, form hoặc JSON body (JSON ghi đè query).
-
-```bash
-curl -X POST http://127.0.0.1:9101/print \
-  -H "Content-Type: application/json" \
-  -d '{
-    "file_url": "https://example.com/invoice.pdf",
-    "print_command": "lp -d \"HP_LaserJet\" -n 2 {file}",
-    "expires": 1798000000,
-    "signature": "<chữ ký do server tạo>",
-    "delete_after_print": true,
-    "callback_url": "https://example.com/print-result"
-  }'
-```
-
-Từ JavaScript:
+`/print` chỉ nhận JSON body (`Content-Type: application/json`). Bên gọi không gửi lệnh in: go-print tự dựng lệnh và chạy trực tiếp, không qua shell.
 
 ```js
 await fetch('http://127.0.0.1:9101/print', {
   method: 'POST',
   headers: { 'Content-Type': 'application/json' },
   body: JSON.stringify({
-    file_url: 'https://example.com/invoice.pdf',
-    print_command, // server tạo
-    expires,
-    signature,
+    printer_id: 'HP_LaserJet',
+    print_engine: 3,
+    pdf_url: 'https://example.com/invoice.pdf',
+    print_options: { noscale: true },
   }),
 });
 ```
 
-#### Tham số chung
-
 | Tham số | Mô tả |
 |---|---|
-| `file_url` | **Bắt buộc.** URL file cần in (tối đa 200 MiB, timeout tải 180 giây) |
+| `printer_id` | **Bắt buộc.** Tên máy in, phải có trong `/printer-info` |
+| `print_engine` | **Bắt buộc.** `1` Ghostscript (Windows), `2` SumatraPDF (Windows), `3` CUPS `lp` (Linux, macOS) |
+| `pdf_url` | **Bắt buộc.** URL http/https của file PDF (tối đa 200 MiB, timeout tải 180 giây) |
+| `print_options.noscale` | In không co giãn |
+| `print_options.keep_page_size` | Giữ khổ giấy của PDF (chỉ Ghostscript) |
+| `print_options.orientation` | `portrait` hoặc `landscape` (chỉ Ghostscript) |
+| `job_id` | Tuỳ chọn, để đối chiếu log và callback |
 | `delete_after_print` | `true` để xóa file sau khi in (kể cả khi in lỗi) |
-| `callback_url` | URL nhận kết quả (POST JSON) sau khi in |
-| `print_command` | **Bắt buộc.** Lệnh in do server tạo. `{file}` được thay bằng đường dẫn file đã tải (đã có dấu ngoặc kép); không có `{file}` thì file được nối vào cuối |
-| `expires`, `signature` | **Bắt buộc.** Xem bên dưới |
 | `overwrite` | `true` để ghi đè file trùng tên |
+| `callback_url` | URL nhận kết quả (POST JSON gồm `job_id`, `printer_id`, `print_engine`, `pdf_url`, `status`, `message`) |
 
-Lệnh chạy trong thư mục của ứng dụng, nên trên Windows có thể viết `bin\SumatraPDF64.exe -print-to "Tên máy in" -silent {file}` hoặc `bin\gswin64c.exe ...`.
+Kết quả trả về là JSON `{"status": 1|0, "message": "..."}`:
 
-#### Ký request có `print_command`
+| HTTP | Ý nghĩa |
+|---|---|
+| 200 | Lệnh in chạy thành công (CUPS: đã vào hàng đợi) |
+| 400 | Thiếu tham số, máy in không tồn tại, `print_engine` không hợp hệ điều hành |
+| 403 | Origin không nằm trong `allowed_origins` |
+| 415 | `Content-Type` không phải JSON |
+| 500 | Lệnh in lỗi |
+| 502 | Không tải được file hoặc file không phải PDF |
+| 504 | Lệnh in quá 5 phút |
 
-Khóa ký là hostname của máy in (trường `pc_id` trong `/pc-info`) nối liền với ngày hôm nay (`yyyy-mm-dd`, theo giờ của máy in), ví dụ `PC-KHO-012026-12-22`.
+> **Bảo mật:** server không xác thực người gọi. Đặt `allowed_origins` là địa chỉ web của bạn, nếu để trống thì trang web bất kỳ mở trên máy này đều gửi lệnh in được.
 
-```php
-date_default_timezone_set('Asia/Tokyo'); // phải trùng múi giờ của máy in
-$secretKey = $pcId . date('Y-m-d');
-$expires = time() + 60; // Unix timestamp, hết hạn sau 60 giây
-$signature = hash_hmac('sha256', $expires . "\n" . $fileUrl . "\n" . $printCommand, $secretKey);
-```
-
-**Lưu ý:** hostname và ngày đều không bí mật, nên ai truy cập được `/print` cũng tự tạo được chữ ký. Cơ chế này không xác thực người gọi.
-
-Gửi `file_url`, `print_command`, `expires`, `signature` đúng như giá trị đã ký. Sai chữ ký hoặc hết hạn sẽ nhận HTTP 401. Trong thời hạn, cùng một request có thể được gửi lại.
-
-#### Callback
-
-Nếu có `callback_url`, go-print POST JSON gồm toàn bộ tham số gốc cộng thêm:
-
-- `status`: `1` thành công, `0` thất bại
-- `message`: nội dung kết quả hoặc lỗi
-- `print_command`: lệnh đã chạy
-
-### 3.3. Lưu ý quan trọng
+### 3.3. Lưu ý
 
 - File được tải về `downloads/<yyyy>/<mm>/<dd>/`. Trùng tên sẽ thành `name(1).pdf`.
-- Lệnh in bị hủy sau 5 phút.
-- `print_command` được chạy qua shell (`cmd /C` hoặc `sh -c`). Chỉ cho phép nguồn tin cậy gọi `/print`.
 - Tên file lấy từ phần đường dẫn của URL, bỏ query string.
 
 ---
@@ -216,7 +190,7 @@ Icon tray cho phép bật/tắt service và đồng bộ với `run_as_service`.
 | `/ping` không trả lời | Service chưa chạy: bật từ tray hoặc `go-print start`. Xem `logs/` |
 | Cổng bị chiếm | Server tự quay về cổng trong cài đặt đã lưu; đổi `port` rồi khởi động lại service |
 | `405 Method Not Allowed` | `/print` và `/setting/update` chỉ nhận POST |
-| `Failed to download file` | Kiểm tra URL, kết nối mạng, kích thước < 200 MiB |
+| `Failed to download file` (502) | Kiểm tra URL, kết nối mạng, kích thước < 200 MiB |
 | In lỗi / không ra giấy | Xem thông báo trong response và `logs/`; kiểm tra tên máy in từ `/pc-info` |
 | Tray không mở | Có thể đã có tray khác đang chạy (`.tray.lock`) |
 | Trình duyệt chặn gọi từ HTTPS | Dùng `127.0.0.1` (được coi là bối cảnh an toàn); server đã gửi header Private Network Access |
@@ -228,4 +202,4 @@ go install github.com/air-verse/air@latest
 air        # live reload, artifact nằm trong tmp/
 ```
 
-Dự án chưa có test hoặc cấu hình lint.
+Chạy test bằng `go test ./...`. Dự án chưa có cấu hình lint.

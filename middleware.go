@@ -58,21 +58,37 @@ func logRequestMiddleware(next http.Handler) http.Handler {
 	})
 }
 
+// allowsAnyOrigin reports whether no origin restriction is configured.
+func allowsAnyOrigin() bool {
+	allowed := strings.TrimSpace(getSetting().AllowedOrigins)
+
+	return allowed == "" || allowed == "*"
+}
+
+// originAllowed reports whether a web page of this origin may call the server.
+func originAllowed(origin string) bool {
+	if allowsAnyOrigin() {
+		return true
+	}
+
+	for _, o := range strings.Split(getSetting().AllowedOrigins, ",") {
+		if strings.EqualFold(strings.TrimSpace(o), origin) {
+			return true
+		}
+	}
+
+	return false
+}
+
 // corsMiddleware adds CORS headers to responses
 func corsMiddleware(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		allowed := strings.TrimSpace(getSetting().AllowedOrigins)
 		origin := r.Header.Get("Origin")
-		if allowed == "" || allowed == "*" {
+		if allowsAnyOrigin() {
 			w.Header().Set("Access-Control-Allow-Origin", "*")
-		} else if origin != "" {
-			for _, o := range strings.Split(allowed, ",") {
-				if strings.EqualFold(strings.TrimSpace(o), origin) {
-					w.Header().Set("Access-Control-Allow-Origin", origin)
-					w.Header().Add("Vary", "Origin")
-					break
-				}
-			}
+		} else if origin != "" && originAllowed(origin) {
+			w.Header().Set("Access-Control-Allow-Origin", origin)
+			w.Header().Add("Vary", "Origin")
 		}
 		// Echo back whatever headers the preflight asks for (e.g. X-CSRF-TOKEN
 		// added globally by $.ajaxSetup); a fixed list rejects any custom header.

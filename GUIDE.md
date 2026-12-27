@@ -149,10 +149,11 @@ await fetch('http://127.0.0.1:9101/print', {
 | `print_engine` | Số, không bắt buộc. `1` Ghostscript (Windows, mặc định), `2` SumatraPDF (Windows), `3` CUPS `lp` (Linux, macOS, mặc định) |
 | `pdf_url` | **Bắt buộc.** URL http/https của file PDF (tối đa 200 MiB, timeout tải 180 giây) |
 | `print_options` | Tuỳ chọn in, xem bảng bên dưới |
-| `job_id` | Tuỳ chọn, để đối chiếu log và callback |
+| `job_id` | Số, tuỳ chọn. Dùng để đối chiếu log, callback và chặn in trùng (xem dưới bảng) |
 | `delete_after_print` | `true` để xóa file sau khi in (kể cả khi in lỗi) |
-| `overwrite` | `true` để ghi đè file trùng tên |
 | `callback_url` | URL nhận kết quả (POST JSON gồm `job_id`, `printer_id`, `print_engine`, `pdf_url`, `status`, `message`) |
+
+**Chặn in trùng:** request có cùng `job_id` và cùng `Origin` với một job đang in, hoặc đã in thành công chưa quá 1 phút, sẽ nhận 409, không in và không gọi callback. Job bị lỗi thì gửi lại được ngay. Không gửi `job_id` (hoặc `0`) thì luôn in. Danh sách lưu trong bộ nhớ, restart service là mất.
 
 #### `print_options`
 
@@ -185,6 +186,7 @@ Kết quả trả về là JSON `{"status": 1|0, "message": "..."}`:
 | 200 | Lệnh in chạy thành công (CUPS: đã vào hàng đợi) |
 | 400 | Thiếu tham số, máy in không tồn tại, `print_engine` không hợp hệ điều hành, giá trị option không hợp lệ |
 | 403 | Origin không nằm trong `allowed_origins` |
+| 409 | Trùng `job_id` |
 | 415 | `Content-Type` không phải JSON |
 | 500 | Lệnh in lỗi |
 | 502 | Không tải được file hoặc file không phải PDF |
@@ -194,7 +196,7 @@ Kết quả trả về là JSON `{"status": 1|0, "message": "..."}`:
 
 ### 3.3. Lưu ý
 
-- File được tải về `downloads/<yyyy>/<mm>/<dd>/`. Trùng tên sẽ thành `name(1).pdf`.
+- File được tải về `downloads/<yyyy>/<mm>/<dd>/`. Nếu trùng tên, file cũ được đổi thành `name-del-<ngàythángnămgiờphútgiây>.pdf`, file mới giữ tên `name.pdf`. Khi file cũ đang được job khác dùng, file mới sẽ là `name(1).pdf`.
 - Tên file lấy từ phần đường dẫn của URL, bỏ query string.
 
 ---

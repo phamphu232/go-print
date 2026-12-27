@@ -108,6 +108,7 @@ func onReady() {
 	menuLog := systray.AddMenuItem("Log", "View logs")
 
 	systray.AddSeparator()
+	systray.AddMenuItem(fmt.Sprintf("V%s", versionString()), "Version info")
 	mExit := systray.AddMenuItem("Exit", "Exit")
 
 	updateTrayStatus(true)

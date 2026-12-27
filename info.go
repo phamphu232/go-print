@@ -23,6 +23,7 @@ var cachedPCInfo PCInfo
 func setCachePCInfo() {
 	hostname, _ := os.Hostname()
 	printers, _, _ := getPrinters()
+	rememberPrinters(printers)
 
 	cachedPCInfo = PCInfo{
 		AppVersion: "0.0.1",
@@ -59,7 +60,8 @@ func getPCInfo(w http.ResponseWriter, r *http.Request) {
 func getPrinterInfo(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")
 
-	_, printerInfo, _ := getPrinters()
+	names, printerInfo, _ := getPrinters()
+	rememberPrinters(names)
 
 	response := map[string]any{
 		"status":  1,

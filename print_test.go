@@ -5,10 +5,12 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"path/filepath"
 	"reflect"
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestBuildPrintCommand(t *testing.T) {
@@ -57,12 +59,14 @@ func fakePrinting(t *testing.T, runErr error) *[][]string {
 	calls := &[][]string{}
 	oldList, oldRun, oldOS, oldSetting := listPrinters, runPrintCommand, printOS, setting
 	listPrinters = func() []string { return []string{"HP"} }
+	knownPrinters.names = nil
 	printOS = "darwin"
 	runPrintCommand = func(_ context.Context, name string, args []string) ([]byte, error) {
 		*calls = append(*calls, append([]string{name}, args...))
 		return []byte("out"), runErr
 	}
 	setting = defaultSetting()
+	printJobs = &jobRegistry{}
 	t.Cleanup(func() { listPrinters, runPrintCommand, printOS, setting = oldList, oldRun, oldOS, oldSetting })
 
 	return calls
@@ -150,5 +154,101 @@ func TestPrintRejectsOtherOrigin(t *testing.T) {
 	}
 	if w := callPrint(ok, "application/json", "https://nk2.example.com"); w.Code != 200 || len(*calls) != 1 {
 		t.Fatalf("got %d, calls %q", w.Code, *calls)
+	}
+}
+
+func TestPrintDuplicateJob(t *testing.T) {
+	calls := fakePrinting(t, nil)
+	srv := pdfServer(t)
+
+	for i, c := range []struct {
+		url  string
+		code int
+	}{
+		{"/missing.pdf", 502}, // a failed job can be sent again
+		{"/ok.pdf", 200},
+		{"/ok.pdf", 409},
+	} {
+		if w := callPrint(body("HP", engineCUPS, srv.URL+c.url), "application/json", ""); w.Code != c.code {
+			t.Errorf("request %d: got %d %s, want %d", i, w.Code, w.Body, c.code)
+		}
+	}
+
+	// The same job_id from another web app is another job.
+	if w := callPrint(body("HP", engineCUPS, srv.URL+"/ok.pdf"), "application/json", "https://other.example.com"); w.Code != 200 {
+		t.Errorf("other origin: got %d %s", w.Code, w.Body)
+	}
+	if len(*calls) != 2 {
+		t.Errorf("printed %d times, want 2: %q", len(*calls), *calls)
+	}
+}
+
+func TestJobRegistryExpiry(t *testing.T) {
+	r := &jobRegistry{}
+	key := jobKey{id: 1}
+	now := time.Now()
+
+	if !r.start(key, now) || r.start(key, now.Add(time.Hour)) {
+		t.Fatal("a job must stay reserved while it is printing")
+	}
+	r.finish(key, true, now)
+	if r.start(key, now.Add(jobTTL-time.Second)) {
+		t.Fatal("still within jobTTL")
+	}
+	if !r.start(key, now.Add(jobTTL)) {
+		t.Fatal("must be accepted after jobTTL")
+	}
+}
+
+func TestDownloadRenamesOldFile(t *testing.T) {
+	srv := pdfServer(t)
+	dir := t.TempDir()
+	download := func() string {
+		file, err := downloadFile(srv.URL+"/ok.pdf", dir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return file
+	}
+	count := func(pattern string) int {
+		found, _ := filepath.Glob(filepath.Join(dir, "*", "*", "*", pattern))
+		return len(found)
+	}
+
+	first := download()
+	// Still in use: the old file keeps its name.
+	second := download()
+	if filepath.Base(first) != "ok.pdf" || filepath.Base(second) != "ok(1).pdf" {
+		t.Fatalf("got %s, %s", first, second)
+	}
+	releaseFile(first)
+	releaseFile(second)
+
+	// Released: the old file is renamed, also twice within one second.
+	for i := 0; i < 2; i++ {
+		file := download()
+		if file != first {
+			t.Fatalf("got %s, want %s", file, first)
+		}
+		releaseFile(file)
+	}
+	if n := count("ok-del-*.pdf"); n != 2 {
+		t.Fatalf("got %d renamed files, want 2", n)
+	}
+}
+
+func TestPrinterExistsListsOnlyUnknownNames(t *testing.T) {
+	oldList := listPrinters
+	t.Cleanup(func() { listPrinters, knownPrinters.names = oldList, nil })
+	knownPrinters.names = nil
+
+	calls := 0
+	listPrinters = func() []string { calls++; return []string{"HP"} }
+
+	if !printerExists("HP") || !printerExists("HP") || calls != 1 {
+		t.Fatalf("known printer: listed %d times, want 1", calls)
+	}
+	if printerExists("Canon") || calls != 2 {
+		t.Fatalf("unknown printer: listed %d times, want 2", calls)
 	}
 }

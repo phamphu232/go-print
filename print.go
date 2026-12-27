@@ -50,7 +50,7 @@ type printRequest struct {
 	JobID            int          `json:"job_id,omitempty"`
 	PrinterID        string       `json:"printer_id"`
 	PrintEngine      int          `json:"print_engine,omitempty"`
-	PDFURL           string       `json:"pdf_url"`
+	FileURL          string       `json:"file_url"`
 	PrintOptions     printOptions `json:"print_options"`
 	DeleteAfterPrint bool         `json:"delete_after_print,omitempty"`
 	CallbackURL      string       `json:"callback_url,omitempty"`
@@ -196,7 +196,7 @@ func Print(w http.ResponseWriter, r *http.Request) {
 			"job_id":       req.JobID,
 			"printer_id":   req.PrinterID,
 			"print_engine": req.PrintEngine,
-			"pdf_url":      req.PDFURL,
+			"file_url":     req.FileURL,
 			"status":       status,
 			"message":      message,
 		})
@@ -223,8 +223,8 @@ func printOnce(origin string, req printRequest) (code int, message string) {
 }
 
 func printPDF(req printRequest) (int, string) {
-	if req.PrinterID == "" || req.PDFURL == "" {
-		return http.StatusBadRequest, "printer_id and pdf_url are required"
+	if req.PrinterID == "" || req.FileURL == "" {
+		return http.StatusBadRequest, "printer_id and file_url are required"
 	}
 
 	// Check the engine before downloading anything.
@@ -232,15 +232,15 @@ func printPDF(req printRequest) (int, string) {
 		return http.StatusBadRequest, err.Error()
 	}
 
-	if u, err := url.Parse(req.PDFURL); err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
-		return http.StatusBadRequest, "pdf_url must be an http or https URL"
+	if u, err := url.Parse(req.FileURL); err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
+		return http.StatusBadRequest, "file_url must be an http or https URL"
 	}
 
 	if !printerExists(req.PrinterID) {
 		return http.StatusBadRequest, fmt.Sprintf("Printer not found: %s", req.PrinterID)
 	}
 
-	file, err := downloadFile(req.PDFURL, filepath.Join(baseDir(), "downloads"))
+	file, err := downloadFile(req.FileURL, filepath.Join(baseDir(), "downloads"))
 	if err != nil {
 		return http.StatusBadGateway, fmt.Sprintf("Failed to download file: %v", err)
 	}

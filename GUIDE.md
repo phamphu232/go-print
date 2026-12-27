@@ -137,7 +137,7 @@ await fetch('http://127.0.0.1:9101/print', {
   body: JSON.stringify({
     printer_id: 'HP_LaserJet',
     print_engine: 3,
-    pdf_url: 'https://example.com/invoice.pdf',
+    file_url: 'https://example.com/invoice.pdf',
     print_options: { noscale: true },
   }),
 });
@@ -147,11 +147,11 @@ await fetch('http://127.0.0.1:9101/print', {
 |---|---|
 | `printer_id` | **Bắt buộc.** Tên máy in, phải có trong `/printer-info` |
 | `print_engine` | Số, không bắt buộc. `1` Ghostscript (Windows, mặc định), `2` SumatraPDF (Windows), `3` CUPS `lp` (Linux, macOS, mặc định) |
-| `pdf_url` | **Bắt buộc.** URL http/https của file PDF (tối đa 200 MiB, timeout tải 180 giây) |
+| `file_url` | **Bắt buộc.** URL http/https của file PDF (tối đa 200 MiB, timeout tải 180 giây) |
 | `print_options` | Tuỳ chọn in, xem bảng bên dưới |
 | `job_id` | Số, tuỳ chọn. Dùng để đối chiếu log, callback và chặn in trùng (xem dưới bảng) |
 | `delete_after_print` | `true` để xóa file sau khi in (kể cả khi in lỗi) |
-| `callback_url` | URL nhận kết quả (POST JSON gồm `job_id`, `printer_id`, `print_engine`, `pdf_url`, `status`, `message`) |
+| `callback_url` | URL nhận kết quả (POST JSON gồm `job_id`, `printer_id`, `print_engine`, `file_url`, `status`, `message`) |
 
 **Chặn in trùng:** request có cùng `job_id` và cùng `Origin` với một job đang in, hoặc đã in thành công chưa quá 1 phút, sẽ nhận 409, không in và không gọi callback. Job bị lỗi thì gửi lại được ngay. Không gửi `job_id` (hoặc `0`) thì luôn in. Danh sách lưu trong bộ nhớ, restart service là mất.
 

@@ -101,7 +101,7 @@ func callPrint(body, contentType, origin string) *httptest.ResponseRecorder {
 }
 
 func body(printer string, engine int, url string) string {
-	return `{"job_id":1,"printer_id":"` + printer + `","print_engine":` + strconv.Itoa(engine) + `,"pdf_url":"` + url + `","delete_after_print":true,"print_options":{"noscale":true}}`
+	return `{"job_id":1,"printer_id":"` + printer + `","print_engine":` + strconv.Itoa(engine) + `,"file_url":"` + url + `","delete_after_print":true,"print_options":{"noscale":true}}`
 }
 
 func TestPrintStatusCodes(t *testing.T) {
@@ -120,7 +120,7 @@ func TestPrintStatusCodes(t *testing.T) {
 		{"not http", body("HP", engineCUPS, "file:///etc/passwd"), "application/json", 400},
 		{"download fails", body("HP", engineCUPS, srv.URL+"/missing.pdf"), "application/json", 502},
 		{"not a pdf", body("HP", engineCUPS, srv.URL+"/script.pdf"), "application/json", 502},
-		{"no engine", `{"printer_id":"HP","pdf_url":"` + srv.URL + `/missing.pdf"}`, "application/json", 502},
+		{"no engine", `{"printer_id":"HP","file_url":"` + srv.URL + `/missing.pdf"}`, "application/json", 502},
 		{"printed", ok, "application/json; charset=utf-8", 200},
 	}
 	for _, c := range cases {

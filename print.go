@@ -24,10 +24,18 @@ import (
 
 // Values of print_engine.
 const (
-	engineGhostscript = 1 // Windows
+	engineGhostscript = 1 // Windows (default)
 	engineSumatra     = 2 // Windows
-	engineCUPS        = 3 // Linux, macOS
+	engineCUPS        = 3 // Linux, macOS (default)
 )
+
+// defaultEngine is used when the request has no print_engine.
+func defaultEngine(goos string) int {
+	if goos == "windows" {
+		return engineGhostscript
+	}
+	return engineCUPS
+}
 
 const (
 	printTimeout    = 5 * time.Minute
@@ -40,7 +48,7 @@ const (
 type printRequest struct {
 	JobID            int          `json:"job_id,omitempty"`
 	PrinterID        string       `json:"printer_id"`
-	PrintEngine      int          `json:"print_engine"`
+	PrintEngine      int          `json:"print_engine,omitempty"`
 	PDFURL           string       `json:"pdf_url"`
 	PrintOptions     printOptions `json:"print_options"`
 	DeleteAfterPrint bool         `json:"delete_after_print,omitempty"`
@@ -72,15 +80,14 @@ func buildPrintCommand(goos, goarch string, req printRequest, file string) (stri
 	if err := req.PrintOptions.check(); err != nil {
 		return "", nil, err
 	}
+	if req.PrintEngine == 0 {
+		req.PrintEngine = defaultEngine(goos)
+	}
 
 	switch {
 	case req.PrintEngine == engineCUPS && !windows:
 		// CUPS rotates by itself according to the page size of the PDF.
-		options, err := req.PrintOptions.cupsArgs()
-		if err != nil {
-			return "", nil, err
-		}
-		args := append([]string{"-d", req.PrinterID}, options...)
+		args := append([]string{"-d", req.PrinterID}, req.PrintOptions.cupsArgs()...)
 		return "lp", append(args, "--", file), nil
 
 	case req.PrintEngine == engineSumatra && windows:
@@ -88,12 +95,8 @@ func buildPrintCommand(goos, goarch string, req printRequest, file string) (stri
 		if goarch == "386" {
 			exe = "SumatraPDF32.exe"
 		}
-		settings, err := req.PrintOptions.sumatraSettings()
-		if err != nil {
-			return "", nil, err
-		}
 		args := []string{"-print-to", req.PrinterID, "-silent"}
-		if settings != "" {
+		if settings := req.PrintOptions.sumatraSettings(); settings != "" {
 			args = append(args, "-print-settings", settings)
 		}
 		return filepath.Join(baseDir(), "bin", exe), append(args, file), nil
@@ -103,16 +106,12 @@ func buildPrintCommand(goos, goarch string, req printRequest, file string) (stri
 		if goarch == "386" {
 			exe = "gswin32c.exe"
 		}
-		options, err := req.PrintOptions.ghostscriptArgs()
-		if err != nil {
-			return "", nil, err
-		}
 		args := []string{"-q", "-dSAFER", "-dNOPAUSE", "-dBATCH", "-dNoCancel", "-sDEVICE=mswinpr2"}
 		if req.PrintOptions.KeepPageSize {
 			args = append(args, "-dNORANGEPAGESIZE")
 		}
 		args = append(args, "-dAlignToPixels=1", "-dBitsPerPixel=1", "-r"+strconv.Itoa(req.PrintOptions.ghostscriptDPI()), "-sOutputFile=%printer%"+req.PrinterID)
-		args = append(args, options...)
+		args = append(args, req.PrintOptions.ghostscriptArgs()...)
 		if req.PrintOptions.Orientation == "landscape" {
 			args = append(args, "-c", "<</Orientation 3>> setpagedevice", "-f")
 		}
@@ -140,6 +139,10 @@ func Print(w http.ResponseWriter, r *http.Request) {
 	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, maxRequestBody)).Decode(&req); err != nil {
 		reply(w, http.StatusBadRequest, fmt.Sprintf("Invalid JSON: %v", err))
 		return
+	}
+
+	if req.PrintEngine == 0 {
+		req.PrintEngine = defaultEngine(printOS) // so the callback reports it
 	}
 
 	code, message := printPDF(req)

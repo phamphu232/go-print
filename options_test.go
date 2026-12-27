@@ -50,7 +50,32 @@ func TestGhostscriptOptions(t *testing.T) {
 	}
 }
 
-func TestInvalidOrUnsupportedOptions(t *testing.T) {
+func TestUnsupportedOptionsAreIgnored(t *testing.T) {
+	sumatra := argsFor(t, "windows", engineSumatra, printOptions{Collate: boolPtr(true), DPI: 300})
+	if want := []string{"-print-to", "P", "-silent", "a.pdf"}; !reflect.DeepEqual(sumatra, want) {
+		t.Fatalf("sumatra: %q", sumatra)
+	}
+
+	cups := argsFor(t, "darwin", engineCUPS, printOptions{Center: true, DisableAutoRotation: true, Paper: "auto", KeepPageSize: true, Orientation: "landscape"})
+	if want := []string{"-d", "P", "--", "a.pdf"}; !reflect.DeepEqual(cups, want) {
+		t.Fatalf("cups: %q", cups)
+	}
+
+	gs := argsFor(t, "windows", engineGhostscript, printOptions{
+		Collate: boolPtr(true), Duplex: "long", Color: "color", Scale: "fit", Center: true,
+		Paper: "A4", Tray: "1", DisableAutoRotation: true, Noscale: true,
+	})
+	if plain := argsFor(t, "windows", engineGhostscript, printOptions{}); !reflect.DeepEqual(gs, plain) {
+		t.Fatalf("ghostscript: %q", gs)
+	}
+
+	joined := strings.Join(argsFor(t, "windows", engineGhostscript, printOptions{PageList: "1", PageSet: "odd"}), "|")
+	if !strings.Contains(joined, "|-sPageList=1|") {
+		t.Fatal(joined)
+	}
+}
+
+func TestInvalidOptions(t *testing.T) {
 	cases := []struct {
 		name   string
 		goos   string
@@ -66,14 +91,8 @@ func TestInvalidOrUnsupportedOptions(t *testing.T) {
 		{"duplex", "darwin", engineCUPS, printOptions{Duplex: "both"}},
 		{"color", "darwin", engineCUPS, printOptions{Color: "red"}},
 		{"scale", "darwin", engineCUPS, printOptions{Scale: "zoom"}},
-		// SumatraPDF 3.6 đi kèm không hiểu collate, nếu gửi sẽ bị bỏ qua im lặng
-		{"sumatra collate", "windows", engineSumatra, printOptions{Collate: boolPtr(true)}},
 		{"sumatra stretch", "windows", engineSumatra, printOptions{Scale: "stretch"}},
 		{"cups stretch", "darwin", engineCUPS, printOptions{Scale: "stretch"}},
-		{"cups center", "darwin", engineCUPS, printOptions{Center: true}},
-		{"cups paper auto", "darwin", engineCUPS, printOptions{Paper: "auto"}},
-		{"gs duplex", "windows", engineGhostscript, printOptions{Duplex: "long"}},
-		{"gs page_list and page_set", "windows", engineGhostscript, printOptions{PageList: "1", PageSet: "odd"}},
 	}
 	for _, c := range cases {
 		req := printRequest{PrinterID: "P", PrintEngine: c.engine, PrintOptions: c.o}
@@ -103,7 +122,7 @@ func TestDPI(t *testing.T) {
 		goos   string
 		engine int
 		dpi    int
-	}{{"darwin", engineCUPS, 10}, {"windows", engineGhostscript, 99999}, {"windows", engineSumatra, 300}} {
+	}{{"darwin", engineCUPS, 10}, {"windows", engineGhostscript, 99999}} {
 		req := printRequest{PrinterID: "P", PrintEngine: c.engine, PrintOptions: printOptions{DPI: c.dpi}}
 		if _, _, err := buildPrintCommand(c.goos, "amd64", req, "a.pdf"); err == nil {
 			t.Errorf("%s dpi %d: expected an error", c.goos, c.dpi)

@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"reflect"
+	"strconv"
 	"strings"
 	"testing"
 )
@@ -38,6 +39,15 @@ func TestBuildPrintCommand(t *testing.T) {
 	}{{"darwin", engineGhostscript}, {"linux", engineSumatra}, {"windows", engineCUPS}, {"darwin", 9}} {
 		if _, _, err := buildPrintCommand(c.goos, "amd64", printRequest{PrinterID: "x", PrintEngine: c.engine}, "a.pdf"); err == nil {
 			t.Errorf("%s engine %d: expected an error", c.goos, c.engine)
+		}
+	}
+}
+
+func TestDefaultEngine(t *testing.T) {
+	for goos, want := range map[string]string{"windows": "gswin64c.exe", "linux": "lp", "darwin": "lp"} {
+		name, _, err := buildPrintCommand(goos, "amd64", printRequest{PrinterID: "x"}, "a.pdf")
+		if err != nil || !strings.HasSuffix(name, want) {
+			t.Errorf("%s: got %q %v, want %s", goos, name, err, want)
 		}
 	}
 }
@@ -86,14 +96,14 @@ func callPrint(body, contentType, origin string) *httptest.ResponseRecorder {
 	return w
 }
 
-func body(printer, engine, url string) string {
-	return `{"job_id":1,"printer_id":"` + printer + `","print_engine":` + engine + `,"pdf_url":"` + url + `","delete_after_print":true,"print_options":{"noscale":true}}`
+func body(printer string, engine int, url string) string {
+	return `{"job_id":1,"printer_id":"` + printer + `","print_engine":` + strconv.Itoa(engine) + `,"pdf_url":"` + url + `","delete_after_print":true,"print_options":{"noscale":true}}`
 }
 
 func TestPrintStatusCodes(t *testing.T) {
 	calls := fakePrinting(t, nil)
 	srv := pdfServer(t)
-	ok := body("HP", "3", srv.URL+"/ok.pdf")
+	ok := body("HP", engineCUPS, srv.URL+"/ok.pdf")
 
 	cases := []struct {
 		name, body, contentType string
@@ -101,11 +111,12 @@ func TestPrintStatusCodes(t *testing.T) {
 	}{
 		{"not json", ok, "text/plain", 415},
 		{"bad json", "{", "application/json", 400},
-		{"unknown printer", body("Other", "3", srv.URL+"/ok.pdf"), "application/json", 400},
-		{"engine not for this OS", body("HP", "1", srv.URL+"/ok.pdf"), "application/json", 400},
-		{"not http", body("HP", "3", "file:///etc/passwd"), "application/json", 400},
-		{"download fails", body("HP", "3", srv.URL+"/missing.pdf"), "application/json", 502},
-		{"not a pdf", body("HP", "3", srv.URL+"/script.pdf"), "application/json", 502},
+		{"unknown printer", body("Other", engineCUPS, srv.URL+"/ok.pdf"), "application/json", 400},
+		{"engine not for this OS", body("HP", engineGhostscript, srv.URL+"/ok.pdf"), "application/json", 400},
+		{"not http", body("HP", engineCUPS, "file:///etc/passwd"), "application/json", 400},
+		{"download fails", body("HP", engineCUPS, srv.URL+"/missing.pdf"), "application/json", 502},
+		{"not a pdf", body("HP", engineCUPS, srv.URL+"/script.pdf"), "application/json", 502},
+		{"no engine", `{"printer_id":"HP","pdf_url":"` + srv.URL + `/missing.pdf"}`, "application/json", 502},
 		{"printed", ok, "application/json; charset=utf-8", 200},
 	}
 	for _, c := range cases {
@@ -122,7 +133,7 @@ func TestPrintCommandFailureIs500(t *testing.T) {
 	fakePrinting(t, errors.New("exit status 1"))
 	srv := pdfServer(t)
 
-	w := callPrint(body("HP", "3", srv.URL+"/ok.pdf"), "application/json", "")
+	w := callPrint(body("HP", engineCUPS, srv.URL+"/ok.pdf"), "application/json", "")
 	if w.Code != 500 || !strings.Contains(w.Body.String(), `"status":0`) {
 		t.Fatalf("got %d %s", w.Code, w.Body)
 	}
@@ -132,7 +143,7 @@ func TestPrintRejectsOtherOrigin(t *testing.T) {
 	calls := fakePrinting(t, nil)
 	setting.AllowedOrigins = "https://nk2.example.com"
 	srv := pdfServer(t)
-	ok := body("HP", "3", srv.URL+"/ok.pdf")
+	ok := body("HP", engineCUPS, srv.URL+"/ok.pdf")
 
 	if w := callPrint(ok, "application/json", "https://evil.example.com"); w.Code != 403 {
 		t.Fatalf("got %d", w.Code)

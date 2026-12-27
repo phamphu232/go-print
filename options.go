@@ -16,8 +16,7 @@ const (
 )
 
 // printOptions is the print_options object of /print. An option that the
-// chosen engine cannot honour is rejected instead of being silently ignored;
-// noscale, keep_page_size and orientation are exceptions, kept as hints.
+// chosen engine cannot honour is ignored; an invalid value is rejected.
 type printOptions struct {
 	KeepPageSize bool   `json:"keep_page_size"` // Ghostscript
 	Orientation  string `json:"orientation"`    // Ghostscript
@@ -80,22 +79,9 @@ func (o printOptions) check() error {
 	return nil
 }
 
-func unsupported(engine string, options map[string]bool) error {
-	for name, used := range options {
-		if used {
-			return fmt.Errorf("%s is not supported by %s", name, engine)
-		}
-	}
-	return nil
-}
-
 // sumatraSettings returns the value of -print-settings, "" if none is needed.
-func (o printOptions) sumatraSettings() (string, error) {
-	// The bundled SumatraPDF 3.6 has no collate or dpi keyword.
-	if err := unsupported("SumatraPDF", map[string]bool{"collate": o.Collate != nil, "dpi": o.DPI != 0}); err != nil {
-		return "", err
-	}
-
+// The bundled SumatraPDF 3.6 has no collate or dpi keyword.
+func (o printOptions) sumatraSettings() string {
 	var settings []string
 	add := func(use bool, value string) {
 		if use {
@@ -115,19 +101,11 @@ func (o printOptions) sumatraSettings() (string, error) {
 	add(o.Tray != "", "bin="+o.Tray)
 	add(o.DisableAutoRotation, "disable-auto-rotation")
 
-	return strings.Join(settings, ","), nil
+	return strings.Join(settings, ",")
 }
 
 // cupsArgs returns the lp options.
-func (o printOptions) cupsArgs() ([]string, error) {
-	if err := unsupported("CUPS", map[string]bool{
-		"center":                o.Center,
-		"disable_auto_rotation": o.DisableAutoRotation,
-		"paper auto":            o.Paper == "auto",
-	}); err != nil {
-		return nil, err
-	}
-
+func (o printOptions) cupsArgs() []string {
 	var args []string
 	add := func(use bool, value string) {
 		if use {
@@ -148,6 +126,9 @@ func (o printOptions) cupsArgs() ([]string, error) {
 	add(o.Scale != "", "print-scaling="+cupsScale[o.Scale])
 	add(o.Scale == "" && o.Noscale, "print-scaling=none")
 	media := o.Paper
+	if media == "auto" { // SumatraPDF only
+		media = ""
+	}
 	if size := customPaperPattern.FindStringSubmatch(o.Paper); size != nil {
 		media = "Custom." + size[1] + "x" + size[2] + "mm"
 	}
@@ -155,7 +136,7 @@ func (o printOptions) cupsArgs() ([]string, error) {
 	add(o.Tray != "", "InputSlot="+o.Tray)
 	add(o.DPI != 0, "printer-resolution="+strconv.Itoa(o.DPI)+"dpi")
 
-	return args, nil
+	return args
 }
 
 // ghostscriptDPI is the resolution passed to -r.
@@ -167,28 +148,19 @@ func (o printOptions) ghostscriptDPI() int {
 }
 
 // ghostscriptArgs returns the extra switches for the mswinpr2 device.
-func (o printOptions) ghostscriptArgs() ([]string, error) {
-	if err := unsupported("Ghostscript", map[string]bool{
-		"collate":                 o.Collate != nil,
-		"duplex":                  o.Duplex != "",
-		"color":                   o.Color != "",
-		"scale":                   o.Scale != "",
-		"center":                  o.Center,
-		"paper":                   o.Paper != "",
-		"tray":                    o.Tray != "",
-		"disable_auto_rotation":   o.DisableAutoRotation,
-		"page_list with page_set": o.PageList != "" && o.PageSet != "",
-	}); err != nil {
-		return nil, err
-	}
-
+func (o printOptions) ghostscriptArgs() []string {
 	var args []string
 	if o.Copies > 1 {
 		args = append(args, "-dNumCopies="+strconv.Itoa(o.Copies))
 	}
-	if list := o.PageList + o.PageSet; list != "" {
+	// -sPageList takes one of them; page_list wins over page_set.
+	list := o.PageList
+	if list == "" {
+		list = o.PageSet
+	}
+	if list != "" {
 		args = append(args, "-sPageList="+list)
 	}
 
-	return args, nil
+	return args
 }

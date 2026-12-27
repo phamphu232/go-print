@@ -146,7 +146,7 @@ await fetch('http://127.0.0.1:9101/print', {
 | Tham số | Mô tả |
 |---|---|
 | `printer_id` | **Bắt buộc.** Tên máy in, phải có trong `/printer-info` |
-| `print_engine` | **Bắt buộc.** `1` Ghostscript (Windows), `2` SumatraPDF (Windows), `3` CUPS `lp` (Linux, macOS) |
+| `print_engine` | Số, không bắt buộc. `1` Ghostscript (Windows, mặc định), `2` SumatraPDF (Windows), `3` CUPS `lp` (Linux, macOS, mặc định) |
 | `pdf_url` | **Bắt buộc.** URL http/https của file PDF (tối đa 200 MiB, timeout tải 180 giây) |
 | `print_options` | Tuỳ chọn in, xem bảng bên dưới |
 | `job_id` | Tuỳ chọn, để đối chiếu log và callback |
@@ -159,20 +159,22 @@ await fetch('http://127.0.0.1:9101/print', {
 | Option | Giá trị | CUPS | SumatraPDF | Ghostscript |
 |---|---|---|---|---|
 | `noscale` | `true` / `false` | ✓ | ✓ | bỏ qua |
-| `scale` | `shrink`, `fit` (ghi đè `noscale`) | ✓ | ✓ | 400 |
+| `scale` | `shrink`, `fit` (ghi đè `noscale`) | ✓ | ✓ | bỏ qua |
 | `page_list` | `"1-3,5"` | ✓ | ✓ | ✓ |
-| `dpi` | 72 đến 2400. Không gửi: Ghostscript 300, CUPS theo máy in | ✓ | 400 | ✓ |
-| `page_set` | `odd`, `even` | ✓ | ✓ | ✓ (không dùng cùng `page_list`) |
+| `dpi` | 72 đến 2400. Không gửi: Ghostscript 300, CUPS theo máy in | ✓ | bỏ qua | ✓ |
+| `page_set` | `odd`, `even` | ✓ | ✓ | ✓ (bỏ qua nếu có `page_list`) |
 | `copies` | 1 đến 100 | ✓ | ✓ | ✓ |
-| `collate` | `true` / `false` | ✓ | 400 | 400 |
-| `duplex` | `none`, `long`, `short` | ✓ | ✓ | 400 |
-| `color` | `color`, `monochrome` | ✓ | ✓ | 400 |
-| `paper` | `"A4"`, `"76mm x 130mm"`, `"auto"` | ✓ (trừ `auto`) | ✓ | 400 |
-| `tray` | tên hoặc số khay | ✓ | ✓ | 400 |
-| `center` | `true` | 400 | ✓ | 400 |
-| `disable_auto_rotation` | `true` | 400 | ✓ | 400 |
+| `collate` | `true` / `false` | ✓ | bỏ qua | bỏ qua |
+| `duplex` | `none`, `long`, `short` | ✓ | ✓ | bỏ qua |
+| `color` | `color`, `monochrome` | ✓ | ✓ | bỏ qua |
+| `paper` | `"A4"`, `"76mm x 130mm"`, `"auto"` | ✓ (trừ `auto`) | ✓ | bỏ qua |
+| `tray` | tên hoặc số khay | ✓ | ✓ | bỏ qua |
+| `center` | `true` | bỏ qua | ✓ | bỏ qua |
+| `disable_auto_rotation` | `true` | bỏ qua | ✓ | bỏ qua |
 | `keep_page_size` | `true` | bỏ qua | bỏ qua | ✓ |
 | `orientation` | `portrait`, `landscape` | bỏ qua | bỏ qua | ✓ |
+
+Tham số (hoặc giá trị như `paper: "auto"` với CUPS) mà engine không hỗ trợ sẽ được bỏ qua. Giá trị không hợp lệ (sai định dạng, ngoài khoảng cho phép) vẫn trả 400.
 
 SumatraPDF đi kèm là bản 3.6. In một phần trang chỉ có trên giao diện của SumatraPDF, không gọi được từ dòng lệnh.
 
@@ -181,7 +183,7 @@ Kết quả trả về là JSON `{"status": 1|0, "message": "..."}`:
 | HTTP | Ý nghĩa |
 |---|---|
 | 200 | Lệnh in chạy thành công (CUPS: đã vào hàng đợi) |
-| 400 | Thiếu tham số, máy in không tồn tại, `print_engine` không hợp hệ điều hành, option sai hoặc engine không hỗ trợ |
+| 400 | Thiếu tham số, máy in không tồn tại, `print_engine` không hợp hệ điều hành, giá trị option không hợp lệ |
 | 403 | Origin không nằm trong `allowed_origins` |
 | 415 | `Content-Type` không phải JSON |
 | 500 | Lệnh in lỗi |
